@@ -358,7 +358,31 @@ const table: Entry[] = [
     match: (c) => c.domain === "ci" && c.action === "jobs",
     lines: (c) => [
       `Run \`glab-axi ci log <job-id>${repoFlag(c)}\` to see a job's log`,
+      `Run \`glab-axi ci play <job-id>${repoFlag(c)}\` to start a manual job`,
     ],
+  },
+  {
+    match: (c) =>
+      c.domain === "ci" && (c.action === "job" || c.action === "play"),
+    lines: (c) => {
+      if (c.state === "manual" || c.state === "scheduled") {
+        return [`Run \`glab-axi ci play ${c.id}${repoFlag(c)}\` to start it`];
+      }
+      if (c.state === "failed" || c.state === "canceled") {
+        return [
+          `Run \`glab-axi ci log ${c.id}${repoFlag(c)}\` to see why`,
+          `Run \`glab-axi api POST "projects/{project}/jobs/${c.id}/retry"${repoFlag(c)}\` to run it again`,
+        ];
+      }
+      if (c.state === "success") {
+        return [
+          `Run \`glab-axi ci log ${c.id}${repoFlag(c)}\` to read its output`,
+        ];
+      }
+      return [
+        `Run \`glab-axi ci watch --job ${c.id}${repoFlag(c)}\` to block until it finishes`,
+      ];
+    },
   },
   {
     match: (c) => c.domain === "ci" && c.action === "log",

@@ -40,6 +40,8 @@ const IMPLEMENTED: Record<string, string[]> = {
     "status",
     "watch",
     "jobs",
+    "job",
+    "play",
     "log",
     "retry",
     "cancel",

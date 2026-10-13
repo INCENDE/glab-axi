@@ -21,6 +21,7 @@ import {
   takeBoolFlag,
   takeAllFlags,
   takeNumber,
+  requireNumber,
   parseLimit,
   getPositional,
 } from "../args.js";
@@ -35,6 +36,7 @@ import {
   renderDetail,
   renderHelp,
   renderOutput,
+  formatRelativeTime,
   type FieldDef,
 } from "../toon.js";
 
@@ -307,13 +309,56 @@ function renderJobs(jobs: Json[]): string {
   return renderList("jobs", jobs, jobSchema);
 }
 
+const jobDetailSchema: FieldDef[] = [
+  field("id"),
+  field("name"),
+  lower("status"),
+  field("stage"),
+  field("ref"),
+  custom("pipeline", (j) => j.pipeline?.id ?? null),
+  custom("allow_failure", (j) => (j.allow_failure === true ? "yes" : "no")),
+  custom("failure_reason", (j) => j.failure_reason ?? "none"),
+  custom("duration", (j) =>
+    typeof j.duration === "number" ? `${Math.round(j.duration)}s` : "none",
+  ),
+  custom("started", (j) =>
+    j.started_at ? formatRelativeTime(j.started_at) : "not started",
+  ),
+  custom("finished", (j) =>
+    j.finished_at ? formatRelativeTime(j.finished_at) : "not finished",
+  ),
+  field("web_url", "url"),
+];
+
+function jobPath(
+  ctx: RepoContext | undefined,
+  jobId: number,
+  suffix = "",
+): string {
+  return `projects/${requireProject(ctx)}/jobs/${jobId}${suffix}`;
+}
+
+/** Statuses a play can start: a manual job, or a delayed one run early. */
+const PLAYABLE_JOB_STATUSES = new Set(["manual", "scheduled"]);
+
+/** Statuses a job only reaches by being started: playing it again changes nothing. */
+const STARTED_JOB_STATUSES = new Set([
+  "pending",
+  "preparing",
+  "waiting_for_resource",
+  "running",
+  "success",
+  "failed",
+  "canceled",
+]);
+
 // ---------------------------------------------------------------------------
 // Help
 // ---------------------------------------------------------------------------
 
 export const CI_HELP = `usage: glab-axi ci <subcommand> [flags]
-subcommands[10]:
-  list, view <id>, status, jobs <pipeline-id>, watch <pipeline-id>, log <job-id>, lint [path], run, retry <pipeline-id>, cancel <pipeline-id>
+subcommands[12]:
+  list, view <id>, status, jobs <pipeline-id>, job <job-id>, play <job-id>, watch <pipeline-id>, log <job-id>, lint [path], run, retry <pipeline-id>, cancel <pipeline-id>
 flags{list}:
   --ref <branch>, --status <created|pending|running|success|failed|canceled|skipped|manual>, --limit <n> (default 20)
 flags{lint}:
@@ -321,13 +366,15 @@ flags{lint}:
 flags{status}:
   --mr <iid> (pipeline for a merge request), --branch <b> (latest pipeline on a branch)
 flags{watch}:
-  --interval <seconds> (default 8), --timeout <seconds> (default 1800)
+  --job <job-id> (watch one job instead of a pipeline), --interval <seconds> (default 8), --timeout <seconds> (default 1800)
 flags{log}:
   --full! (return the entire trace instead of the last 20000 chars)
 flags{run}:
   --ref <branch|tag> (default: the project's default branch), --field <KEY=value> (pipeline variable, repeatable)
 notes:
-  watch blocks until the pipeline finishes, prints the final verdict, and exits non-zero if it did not succeed.
+  watch blocks until the pipeline finishes, prints the final verdict, and exits non-zero if it did not succeed. With --job it waits for one job the same way; a manual job counts as finished, since it will not start until someone plays it.
+  job shows one job's status, stage, pipeline, failure reason, and timing.
+  play starts a manual job (or runs a delayed one now). It is idempotent: a job that has already started reports already: true with its status instead of being played again.
   lint validates a .gitlab-ci.yml against the project (POST /projects/:id/ci/lint) without running a pipeline, so a config whose jobs only run post-merge can be proven valid on a branch. It reports valid: yes/no with any errors and warnings, and exits non-zero when invalid so a script can gate on it. --merged also prints the expanded YAML with includes/extends resolved.
   run triggers a new pipeline from the project's .gitlab-ci.yml on --ref. GitLab has no workflow entity to select or dispatch (the ref determines what runs), so there is no workflow list/enable/disable here.
   cancel is a no-op (already: true) on a pipeline that already finished.
@@ -340,7 +387,10 @@ examples:
   glab-axi ci status --mr 42
   glab-axi ci status --branch feature-1
   glab-axi ci jobs 12345
+  glab-axi ci job 67890
+  glab-axi ci play 67890
   glab-axi ci watch 12345
+  glab-axi ci watch --job 67890
   glab-axi ci log 67890
   glab-axi ci run --ref main --field DEPLOY_ENV=staging
   glab-axi ci lint
@@ -526,24 +576,28 @@ async function ciWatch(args: string[], ctx?: RepoContext): Promise<string> {
     takeFlag(args, "--timeout"),
     DEFAULT_WATCH_TIMEOUT_SEC,
   );
-  const pid = takeNumber(args, "pipeline");
-  const base = `projects/${requireProject(ctx)}/pipelines/${pid}`;
-
-  // ponytail: bound the loop by poll count (timeout / interval), not wall-clock.
-  // It can never spin forever and is deterministic to test; if a slow API pushes
-  // real elapsed past the timeout, the loop still terminates.
-  const maxPolls = Math.max(1, Math.ceil(timeoutSec / intervalSec));
-
-  let terminal: Json | undefined;
-  for (let poll = 0; poll < maxPolls; poll++) {
-    const pipeline = await glApi<Json>(base, { ctx });
-    if (isPipelineTerminal(pipeline?.status)) {
-      terminal = pipeline;
-      break;
+  const jobFlag = takeFlag(args, "--job");
+  if (jobFlag !== undefined) {
+    if (getPositional(args, 0) !== undefined) {
+      throw new AxiError(
+        "Pass either a pipeline id or --job <job-id>, not both",
+        "VALIDATION_ERROR",
+      );
     }
-    if (poll < maxPolls - 1) await sleep(intervalSec * 1000);
+    return watchJob(
+      requireNumber(jobFlag, "job"),
+      intervalSec,
+      timeoutSec,
+      ctx,
+    );
   }
-
+  const pid = takeNumber(args, "pipeline");
+  const terminal = await pollUntilTerminal(
+    `projects/${requireProject(ctx)}/pipelines/${pid}`,
+    intervalSec,
+    timeoutSec,
+    ctx,
+  );
   if (!terminal) {
     throw new AxiError(
       `Timed out after ~${timeoutSec}s waiting for pipeline ${pid} to finish`,
@@ -573,6 +627,72 @@ async function ciWatch(args: string[], ctx?: RepoContext): Promise<string> {
   ]);
 }
 
+/**
+ * GET `path` until its `status` is terminal and return that snapshot, or
+ * undefined once the poll bound is spent. Pipelines and jobs share the status
+ * set, so `ci watch` and `ci watch --job` share this loop.
+ *
+ * ponytail: bound the loop by poll count (timeout / interval), not wall-clock.
+ * It can never spin forever and is deterministic to test; if a slow API pushes
+ * real elapsed past the timeout, the loop still terminates.
+ */
+async function pollUntilTerminal(
+  path: string,
+  intervalSec: number,
+  timeoutSec: number,
+  ctx?: RepoContext,
+): Promise<Json | undefined> {
+  const maxPolls = Math.max(1, Math.ceil(timeoutSec / intervalSec));
+  for (let poll = 0; poll < maxPolls; poll++) {
+    const item = await glApi<Json>(path, { ctx });
+    if (isPipelineTerminal(item?.status)) return item;
+    if (poll < maxPolls - 1) await sleep(intervalSec * 1000);
+  }
+  return undefined;
+}
+
+/**
+ * `ci watch --job`: the job-level twin of the pipeline watch, with the same
+ * poll bound and exit-code rule. A manual job is not active, so it ends the
+ * wait: it will never start on its own, and the help names the play.
+ */
+async function watchJob(
+  jobId: number,
+  intervalSec: number,
+  timeoutSec: number,
+  ctx?: RepoContext,
+): Promise<string> {
+  const terminal = await pollUntilTerminal(
+    jobPath(ctx, jobId),
+    intervalSec,
+    timeoutSec,
+    ctx,
+  );
+  if (!terminal) {
+    throw new AxiError(
+      `Timed out after ~${timeoutSec}s waiting for job ${jobId} to finish`,
+      "TIMEOUT",
+      [
+        `Run \`glab-axi ci job ${jobId}${repoFlag({ domain: "ci", action: "job", repo: ctx })}\` to check current status`,
+        "Increase the wait with `--timeout <seconds>`",
+      ],
+    );
+  }
+  if (terminal.status !== "success") process.exitCode = 1;
+  return renderOutput([
+    renderDetail("job", terminal, jobDetailSchema),
+    renderHelp(
+      getSuggestions({
+        domain: "ci",
+        action: "job",
+        id: jobId,
+        state: terminal.status,
+        repo: ctx,
+      }),
+    ),
+  ]);
+}
+
 async function ciJobs(args: string[], ctx?: RepoContext): Promise<string> {
   const pid = takeNumber(args, "pipeline");
   const jobs = await fetchJobs(pid, ctx);
@@ -581,6 +701,85 @@ async function ciJobs(args: string[], ctx?: RepoContext): Promise<string> {
     renderJobs(jobs.jobs),
     renderHelp(
       getSuggestions({ domain: "ci", action: "jobs", id: pid, repo: ctx }),
+    ),
+  ]);
+}
+
+async function ciJob(args: string[], ctx?: RepoContext): Promise<string> {
+  const jobId = takeNumber(args, "job");
+  const job = await glApi<Json>(jobPath(ctx, jobId), { ctx });
+  return renderOutput([
+    renderDetail("job", job, jobDetailSchema),
+    renderHelp(
+      getSuggestions({
+        domain: "ci",
+        action: "job",
+        id: jobId,
+        state: job?.status,
+        repo: ctx,
+      }),
+    ),
+  ]);
+}
+
+async function ciPlay(args: string[], ctx?: RepoContext): Promise<string> {
+  const jobId = takeNumber(args, "job");
+  const r = repoFlag({ domain: "ci", action: "play", repo: ctx });
+
+  // Idempotent: GET first. A job that has already started is reported as it
+  // stands; GitLab would answer a second play with an opaque 400.
+  const current = await glApi<Json>(jobPath(ctx, jobId), { ctx });
+  const status = String(current?.status ?? "");
+  if (STARTED_JOB_STATUSES.has(status)) {
+    return renderOutput([
+      renderDetail("job", { ...current, already: true }, [
+        field("id"),
+        field("name"),
+        lower("status"),
+        field("already"),
+      ]),
+      renderHelp(
+        getSuggestions({
+          domain: "ci",
+          action: "play",
+          id: jobId,
+          state: status,
+          repo: ctx,
+        }),
+      ),
+    ]);
+  }
+  if (!PLAYABLE_JOB_STATUSES.has(status)) {
+    throw new AxiError(
+      `Job ${jobId} is ${status || "in an unknown state"}, not waiting for a manual play`,
+      "VALIDATION_ERROR",
+      [
+        status === "created"
+          ? `It becomes playable once its earlier stages finish; run \`glab-axi ci watch --job ${jobId}${r}\` to wait for that`
+          : `Run \`glab-axi ci job ${jobId}${r}\` to see its state`,
+      ],
+    );
+  }
+
+  const played = await glApi<Json>(jobPath(ctx, jobId, "/play"), {
+    method: "POST",
+    ctx,
+  });
+  return renderOutput([
+    renderDetail("played", played, [
+      field("id"),
+      field("name"),
+      lower("status"),
+      field("web_url", "url"),
+    ]),
+    renderHelp(
+      getSuggestions({
+        domain: "ci",
+        action: "play",
+        id: jobId,
+        state: played?.status,
+        repo: ctx,
+      }),
     ),
   ]);
 }
@@ -862,6 +1061,10 @@ export async function ciCommand(
       return ciWatch(rest, ctx);
     case "jobs":
       return ciJobs(rest, ctx);
+    case "job":
+      return ciJob(rest, ctx);
+    case "play":
+      return ciPlay(rest, ctx);
     case "log":
       return ciLog(rest, ctx);
     case "retry":

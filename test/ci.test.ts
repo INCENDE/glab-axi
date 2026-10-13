@@ -849,3 +849,113 @@ describe("ci lint", () => {
     ).rejects.toThrow(/CI config not found/);
   });
 });
+
+describe("ci job", () => {
+  it("renders one job with its pipeline and timing", async () => {
+    glApiMock.mockResolvedValueOnce(
+      job({
+        id: 67890,
+        name: "deploy",
+        status: "failed",
+        stage: "release",
+        ref: "main",
+        pipeline: { id: 12345 },
+        failure_reason: "script_failure",
+        duration: 41.6,
+      }),
+    );
+    const out = await ciCommand(["job", "67890"], ctx);
+    expect(glApiMock.mock.calls[0][0]).toBe(`projects/${PID}/jobs/67890`);
+    expect(out).toContain("pipeline: 12345");
+    expect(out).toContain("failure_reason: script_failure");
+    expect(out).toContain("duration: 42s");
+    expect(out).toContain("glab-axi ci log 67890");
+  });
+
+  it("points a manual job at ci play, and says it has not started", async () => {
+    glApiMock.mockResolvedValueOnce(
+      job({ id: 5, status: "manual", started_at: null, finished_at: null }),
+    );
+    const out = await ciCommand(["job", "5"], ctx);
+    expect(out).toContain("glab-axi ci play 5");
+    expect(out).toContain("started: not started");
+    expect(out).toContain("finished: not finished");
+  });
+});
+
+describe("ci play", () => {
+  it("plays a manual job and reports the job the server returned", async () => {
+    glApiMock.mockResolvedValueOnce(job({ id: 5, status: "manual" })); // GET
+    glApiMock.mockResolvedValueOnce(
+      job({ id: 5, status: "pending", web_url: "https://x/-/jobs/5" }),
+    );
+    const out = await ciCommand(["play", "5"], ctx);
+    expect(glApiMock.mock.calls[1][0]).toBe(`projects/${PID}/jobs/5/play`);
+    expect(glApiMock.mock.calls[1][1].method).toBe("POST");
+    expect(out).toContain("played:");
+    expect(out).toContain("status: pending");
+    expect(out).toContain("glab-axi ci watch --job 5");
+  });
+
+  it("is a no-op on a job that already started", async () => {
+    glApiMock.mockResolvedValueOnce(job({ id: 5, status: "running" }));
+    const out = await ciCommand(["play", "5"], ctx);
+    expect(out).toContain("already: true");
+    expect(out).toContain("status: running");
+    expect(glApiMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a job still waiting on earlier stages, and says how to wait", async () => {
+    glApiMock.mockResolvedValueOnce(job({ id: 5, status: "created" }));
+    await expect(ciCommand(["play", "5"], ctx)).rejects.toMatchObject({
+      message: "Job 5 is created, not waiting for a manual play",
+      suggestions: [expect.stringContaining("glab-axi ci watch --job 5")],
+    });
+    expect(glApiMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ci watch --job", () => {
+  it("polls the job until it finishes and exits non-zero on failure", async () => {
+    glApiMock
+      .mockResolvedValueOnce(job({ id: 5, status: "pending" }))
+      .mockResolvedValueOnce(job({ id: 5, status: "running" }))
+      .mockResolvedValueOnce(job({ id: 5, status: "failed" }));
+    const out = await ciCommand(["watch", "--job", "5"], ctx);
+    expect(glApiMock).toHaveBeenCalledTimes(3);
+    expect(glApiMock.mock.calls[0][0]).toBe(`projects/${PID}/jobs/5`);
+    expect(out).toContain("status: failed");
+    expect(out).toContain("glab-axi ci log 5");
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("stops at a manual job, which will not start on its own", async () => {
+    glApiMock.mockResolvedValueOnce(job({ id: 5, status: "manual" }));
+    const out = await ciCommand(["watch", "--job", "5"], ctx);
+    expect(glApiMock).toHaveBeenCalledTimes(1);
+    expect(out).toContain("glab-axi ci play 5");
+  });
+
+  it("exits 0 when the job succeeds", async () => {
+    glApiMock.mockResolvedValueOnce(job({ id: 5, status: "success" }));
+    await ciCommand(["watch", "--job", "5"], ctx);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it("times out after the bounded number of polls", async () => {
+    glApiMock.mockResolvedValue(job({ id: 5, status: "running" }));
+    await expect(
+      ciCommand(
+        ["watch", "--job", "5", "--interval", "10", "--timeout", "30"],
+        ctx,
+      ),
+    ).rejects.toThrow("Timed out after ~30s waiting for job 5 to finish");
+    expect(glApiMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("refuses a pipeline id and --job together", async () => {
+    await expect(
+      ciCommand(["watch", "12345", "--job", "5"], ctx),
+    ).rejects.toThrow("Pass either a pipeline id or --job <job-id>, not both");
+  });
+});

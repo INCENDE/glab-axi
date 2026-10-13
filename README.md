@@ -136,7 +136,7 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 | `mr`      | list / view / create / update / merge / approve / unapprove / checks / diff / comment / threads / resolve / unresolve (by IID; `view`, `merge`, `checks`, and `diff` also take a full MR URL). `checks` and `view --reviews` report whether a red pipeline actually blocks merge; `comment --file --line` posts an inline diff thread; `create --approvals-required <n>` sets the MR's approval rule at creation; `merge` follows the MR's own squash setting and waits out GitLab's mergeability check |
 | `epic`    | list / view (group-scoped; always takes `--group`; requires GitLab Premium) |
 | `activity`| one-call digest of a date window: merged and open MRs, issues created / closed / touched, releases, tags (see [Group scope and activity digests](#group-scope-and-activity-digests)) |
-| `ci`      | list / view / status / jobs / watch / log / lint / run / retry / cancel (pipelines; `watch` blocks until a pipeline finishes and exits non-zero if it did not succeed; `lint` validates a `.gitlab-ci.yml` and exits non-zero when invalid) |
+| `ci`      | list / view / status / jobs / job / play / watch / log / lint / run / retry / cancel (pipelines and their jobs; `watch` blocks until a pipeline, or with `--job` one job, finishes and exits non-zero if it did not succeed; `play` starts a manual job idempotently; `lint` validates a `.gitlab-ci.yml` and exits non-zero when invalid) |
 | `project` | view / list / create / delete (`delete` names its target and requires `--yes`) |
 | `repo`    | commits / file / compare (read the project's git contents without cloning) / create-file / create-branch (write them) |
 | `label`   | list / create / edit / delete |
