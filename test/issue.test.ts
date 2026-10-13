@@ -14,6 +14,10 @@ vi.mock("../src/gl.js", () => {
     })),
     glRaw: vi.fn(),
     glApiResult: vi.fn(),
+    runJq: vi.fn(),
+    MAX_BUFFER_BYTES: 20 * 1024 * 1024,
+    errorBody: (result: { stderr: string; stdout: string }) =>
+      [result.stderr, result.stdout].filter(Boolean).join("\n"),
     projectId: (ctx?: { project: string }) =>
       ctx ? encodeURIComponent(ctx.project) : "{project}",
     scopeBase: (ctx?: { project?: string; group?: string }) =>
@@ -32,10 +36,12 @@ vi.mock("../src/gl.js", () => {
 });
 
 import { issueCommand } from "../src/commands/issue.js";
-import { glApi, glApiList } from "../src/gl.js";
+import { glApi, glApiList, glApiResult, runJq } from "../src/gl.js";
 import type { RepoContext } from "../src/context.js";
 
 const glApiMock = glApi as unknown as ReturnType<typeof vi.fn>;
+const glApiResultMock = glApiResult as unknown as ReturnType<typeof vi.fn>;
+const runJqMock = runJq as unknown as ReturnType<typeof vi.fn>;
 const ctx: RepoContext = {
   host: "gitlab.example.com",
   project: "group/project",
@@ -45,6 +51,8 @@ const PID = encodeURIComponent("group/project");
 
 beforeEach(() => {
   glApiMock.mockReset();
+  glApiResultMock.mockReset();
+  runJqMock.mockReset();
 });
 
 function issue(overrides: Record<string, unknown> = {}) {
@@ -177,6 +185,24 @@ describe("issue view", () => {
     expect(out).toContain("issue");
     expect(out).toContain("use --comments to read them");
     expect(out).toContain("v1.0");
+  });
+
+  it("--jq runs over the raw issue, so a full description can be saved", async () => {
+    glApiResultMock.mockResolvedValueOnce({
+      stdout: JSON.stringify(issue({ description: "x".repeat(5000) })),
+      stderr: "",
+      exitCode: 0,
+    });
+    runJqMock.mockResolvedValueOnce({
+      stdout: "body\n",
+      stderr: "",
+      exitCode: 0,
+    });
+    const out = await issueCommand(["view", "42", "--jq", ".description"], ctx);
+    expect(glApiResultMock.mock.calls[0][0]).toBe(`projects/${PID}/issues/42`);
+    expect(runJqMock.mock.calls[0][1]).toBe(".description");
+    expect(out).toBe("body");
+    expect(glApiMock).not.toHaveBeenCalled();
   });
 
   it("--full lists the merge requests that mention or close it", async () => {

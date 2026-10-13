@@ -15,6 +15,7 @@ import { getSuggestions } from "../suggestions.js";
 import { refuseSubcommand } from "../refusals.js";
 import { takeFlag, takeBoolFlag, takeNumber, parseLimit } from "../args.js";
 import { parseFields, type FieldSpec } from "../fields.js";
+import { takeMachineFlags, machineOutput } from "../machine.js";
 import { linkedRows } from "../refs.js";
 import {
   resolveUserId,
@@ -153,7 +154,7 @@ subcommands[8]:
 flags{list}:
   --state <open|closed|all>, --label, --author <user|@me>, --assignee <user|@me>, --milestone <name>, --since <date>, --until <date>, --tz <+HH:MM>, --limit <n> (default 30), --fields <a,b,c>
 flags{view}:
-  --comments! (include discussion notes), --full! (full body, plus the merge requests that mention or close it)
+  --comments! (include discussion notes), --full! (full body, plus the merge requests that mention or close it), --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON)
 flags{links}:
   --limit <n> (default 30) - lists related/blocking/blocked-by issues with their relation, iid, title, state
 flags{create}:
@@ -175,6 +176,7 @@ examples:
   glab-axi issue list --state opened --label bug
   glab-axi issue list --group my-org/platform --since 2026-08-01 --limit 200
   glab-axi issue view 42 --comments
+  glab-axi issue view 42 --jq .description
   glab-axi issue links 42
   glab-axi issue create --title "Fix X" --body-file ./desc.md
   glab-axi issue close 42
@@ -245,9 +247,13 @@ async function issueList(args: string[], ctx?: RepoContext): Promise<string> {
 }
 
 async function issueView(args: string[], ctx?: RepoContext): Promise<string> {
+  const machine = takeMachineFlags(args);
   const includeComments = takeBoolFlag(args, "--comments");
   const full = takeBoolFlag(args, "--full");
   const iid = takeNumber(args, "issue");
+  if (machine.jqExpr !== undefined || machine.raw) {
+    return machineOutput(issuePath(ctx, iid), ctx, machine);
+  }
   const issue = await glApi<Json>(issuePath(ctx, iid), { ctx });
 
   const schema = viewSchema(full, includeComments);

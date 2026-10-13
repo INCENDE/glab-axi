@@ -257,11 +257,12 @@ glab-axi api projects/{project} --raw | jq .default_branch
 
 The GitLab CLI's own short flags work too (`-X POST`, `-F key=value`, `-f key=value`, `-H 'Key: value'`), and `:id` fills in like `{project}`, honouring `-R`. Any other flag, or a stray positional after the path, is rejected rather than dropped: a parameter that silently goes missing answers for the wrong query at exit 0.
 
-`mr list` and `mr view` expose the same `--jq`/`--json` flags, operating on GitLab's raw response and bypassing schema flags like `--full`/`--comments`/`--reviews`:
+`mr list`, `mr view` and `issue view` expose the same `--jq`/`--json` flags, operating on GitLab's raw response and bypassing schema flags like `--full`/`--comments`/`--reviews`:
 
 ```sh
 glab-axi mr view 42 --jq .detailed_merge_status
 glab-axi mr list --state opened --jq '.[].iid'
+glab-axi issue view 12 --jq .description > issue.md   # the full body, for editing
 ```
 
 ### Credentials

@@ -8,13 +8,9 @@ import {
   type ExecResult,
   type Json,
 } from "../gl.js";
-import { AxiError, mapGlError } from "../errors.js";
+import { AxiError } from "../errors.js";
 import type { RepoContext } from "../context.js";
-import {
-  takeMachineFlags,
-  renderMachine,
-  type MachineFlags,
-} from "../machine.js";
+import { takeMachineFlags, machineOutput } from "../machine.js";
 import { resolveMrPipeline, fetchJobs, renderSummary } from "./ci.js";
 import { DESCRIPTION_FLAGS, takeBody, truncateBody } from "../body.js";
 import { renderDiff } from "../diff.js";
@@ -90,23 +86,6 @@ function mrPath(
   suffix = "",
 ): string {
   return `projects/${requireProject(ctx)}/merge_requests/${iid}${suffix}`;
-}
-
-/**
- * `--json`/`--jq` escape hatch for read subcommands: fetch the raw GitLab
- * response for `path` and emit it verbatim (or through jq), bypassing the TOON
- * view. Errors surface as AxiErrors just like the parsed path.
- */
-async function machineOutput(
-  path: string,
-  ctx: RepoContext | undefined,
-  flags: MachineFlags,
-): Promise<string> {
-  const result = await glApiResult(path, { ctx });
-  if (result.exitCode !== 0) {
-    throw mapGlError(errorBody(result), result.exitCode);
-  }
-  return renderMachine(result.stdout, flags);
 }
 
 const MR_URL_RE =

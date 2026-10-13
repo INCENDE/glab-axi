@@ -1,5 +1,6 @@
-import { MAX_BUFFER_BYTES, runJq } from "./gl.js";
-import { AxiError } from "./errors.js";
+import { MAX_BUFFER_BYTES, errorBody, glApiResult, runJq } from "./gl.js";
+import { AxiError, mapGlError } from "./errors.js";
+import type { RepoContext } from "./context.js";
 import { takeFlag, takeBoolFlag } from "./args.js";
 
 /**
@@ -61,4 +62,21 @@ export async function renderMachine(
 ): Promise<string> {
   if (flags.jqExpr !== undefined) return applyJq(rawJson, flags.jqExpr);
   return rawJson.trim();
+}
+
+/**
+ * `--json`/`--jq` escape hatch for read subcommands: fetch the raw GitLab
+ * response for `path` and emit it verbatim (or through jq), bypassing the TOON
+ * view. Errors surface as AxiErrors just like the parsed path.
+ */
+export async function machineOutput(
+  path: string,
+  ctx: RepoContext | undefined,
+  flags: MachineFlags,
+): Promise<string> {
+  const result = await glApiResult(path, { ctx });
+  if (result.exitCode !== 0) {
+    throw mapGlError(errorBody(result), result.exitCode);
+  }
+  return renderMachine(result.stdout, flags);
 }
