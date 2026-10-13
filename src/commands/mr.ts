@@ -22,7 +22,11 @@ import { getSuggestions, repoFlag } from "../suggestions.js";
 import { refuseSubcommand } from "../refusals.js";
 import { takeFlag, takeBoolFlag, takeNumber, parseLimit } from "../args.js";
 import { parseFields, type FieldSpec } from "../fields.js";
-import { resolveUserId, resolveMilestoneId } from "../resolve.js";
+import {
+  resolveUserId,
+  resolveUsername,
+  resolveMilestoneId,
+} from "../resolve.js";
 import {
   field,
   pluck,
@@ -361,7 +365,7 @@ export const MR_HELP = `usage: glab-axi mr <subcommand> [flags]
 subcommands[10]:
   list, view <iid|url>, create, update <iid>, merge <iid|url>, approve <iid>, unapprove <iid>, checks <iid|url>, diff <iid|url>, comment <iid>
 flags{list}:
-  --state <opened|closed|merged|all>, --source-branch/--head <b>, --target-branch/--base <b>, --label, --author <user>, --assignee <user>, --milestone <name>, --draft!, --limit <n> (default 30), --fields <a,b,c>, --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON)
+  --state <opened|closed|merged|all>, --source-branch/--head <b>, --target-branch/--base <b>, --label, --author <user|@me>, --assignee <user|@me>, --reviewer <user|@me>, --milestone <name>, --draft!, --limit <n> (default 30), --fields <a,b,c>, --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON)
 flags{view}:
   --comments! (include discussion notes), --reviews! (approvals + thread resolution + whether a red pipeline blocks merge), --full! (head SHA, merge status, pipeline, full body), --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON); accepts an MR URL in place of the iid
 flags{diff}:
@@ -379,9 +383,11 @@ flags{checks}:
 flags{comment}:
   --body <text> or --body-file <path> (required)
 notes:
+  @me in a user flag (--author, --assignee, --reviewer) names the authenticated user.
   merge diagnoses a refusal (conflicts, draft, unresolved discussions, missing approvals, a pending pipeline, etc.) instead of passing through GitLab's opaque error, and suggests the command that clears it. A merge 401 is reported as FORBIDDEN only when GET /user reconfirms the account; a confirmed /user 401 remains AUTH_REQUIRED, and any other reconfirmation result is reported as inconclusive.
 examples:
   glab-axi mr list --state all --head feature-1 --limit 1
+  glab-axi mr list --reviewer @me
   glab-axi mr view 42 --full
   glab-axi mr view 42 --reviews
   glab-axi mr view 42 --jq .detailed_merge_status
@@ -411,8 +417,9 @@ async function mrList(args: string[], ctx?: RepoContext): Promise<string> {
   const targetBranch =
     takeFlag(args, "--target-branch") ?? takeFlag(args, "--base");
   const label = takeFlag(args, "--label");
-  const author = takeFlag(args, "--author");
-  const assignee = takeFlag(args, "--assignee");
+  const author = await resolveUsername(takeFlag(args, "--author"), ctx);
+  const assignee = await resolveUsername(takeFlag(args, "--assignee"), ctx);
+  const reviewer = await resolveUsername(takeFlag(args, "--reviewer"), ctx);
   const milestone = takeFlag(args, "--milestone");
   const draft = takeBoolFlag(args, "--draft");
   const limit = parseLimit(takeFlag(args, "--limit"), 30);
@@ -424,6 +431,7 @@ async function mrList(args: string[], ctx?: RepoContext): Promise<string> {
   if (label) params.set("labels", label);
   if (author) params.set("author_username", author);
   if (assignee) params.set("assignee_username", assignee);
+  if (reviewer) params.set("reviewer_username", reviewer);
   if (milestone) params.set("milestone", milestone);
   if (draft) params.set("wip", "yes");
   params.set("per_page", String(limit));

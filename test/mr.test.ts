@@ -67,6 +67,21 @@ function mr(overrides: Record<string, unknown> = {}) {
 }
 
 describe("mr list", () => {
+  it("filters by --reviewer, resolving @me first", async () => {
+    glApiMock.mockResolvedValueOnce({ id: 3, username: "carol" }); // GET user
+    glApiMock.mockResolvedValueOnce([mr()]);
+    await mrCommand(["list", "--reviewer", "@me"], ctx);
+    expect(glApiMock.mock.calls[0][0]).toBe("user");
+    expect(glApiMock.mock.calls[1][0]).toContain("reviewer_username=carol");
+  });
+
+  it("does not call GET /user for a plain username", async () => {
+    glApiMock.mockResolvedValueOnce([mr()]);
+    await mrCommand(["list", "--author", "alice"], ctx);
+    expect(glApiMock).toHaveBeenCalledTimes(1);
+    expect(glApiMock.mock.calls[0][0]).toContain("author_username=alice");
+  });
+
   it("requests opened MRs and renders a TOON list with a count", async () => {
     glApiMock.mockResolvedValueOnce([mr(), mr({ iid: 43, title: "Second" })]);
     const out = await mrCommand(["list"], ctx);
@@ -234,6 +249,29 @@ describe("mr create", () => {
       source_branch: "f",
     });
     expect(createCall[1].method).toBe("POST");
+  });
+
+  it("assigns @me by the authenticated user's id", async () => {
+    glApiMock.mockResolvedValueOnce({ id: 3, username: "carol" }); // GET user
+    glApiMock.mockResolvedValueOnce(mr({ iid: 7 })); // create
+    await mrCommand(
+      [
+        "create",
+        "--title",
+        "T",
+        "--source-branch",
+        "f",
+        "--target-branch",
+        "main",
+        "--assignee",
+        "@me",
+      ],
+      ctx,
+    );
+    expect(glApiMock.mock.calls[0][0]).toBe("user");
+    expect(
+      JSON.parse(glApiMock.mock.calls[1][1].body.content).assignee_id,
+    ).toBe(3);
   });
 
   const created = (i: number) =>

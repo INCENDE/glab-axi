@@ -81,6 +81,16 @@ describe("issue list", () => {
     expect(glApiMock.mock.calls[0][0]).not.toContain("state=");
   });
 
+  it("resolves @me to the authenticated user's username", async () => {
+    glApiMock.mockResolvedValueOnce({ id: 3, username: "carol" }); // GET user
+    glApiMock.mockResolvedValueOnce([issue()]);
+    await issueCommand(["list", "--assignee", "@me"], ctx);
+    expect(glApiMock.mock.calls[0][0]).toBe("user");
+    const path = glApiMock.mock.calls[1][0] as string;
+    expect(path).toContain("assignee_username=carol");
+    expect(path).not.toContain("%40me");
+  });
+
   it("passes label/author/assignee filters", async () => {
     glApiMock.mockResolvedValueOnce([issue()]);
     await issueCommand(

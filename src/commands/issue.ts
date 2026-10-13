@@ -7,7 +7,11 @@ import { getSuggestions } from "../suggestions.js";
 import { refuseSubcommand } from "../refusals.js";
 import { takeFlag, takeBoolFlag, takeNumber, parseLimit } from "../args.js";
 import { parseFields, type FieldSpec } from "../fields.js";
-import { resolveUserId, resolveMilestoneId } from "../resolve.js";
+import {
+  resolveUserId,
+  resolveUsername,
+  resolveMilestoneId,
+} from "../resolve.js";
 import {
   field,
   pluck,
@@ -138,7 +142,7 @@ export const ISSUE_HELP = `usage: glab-axi issue <subcommand> [flags]
 subcommands[8]:
   list, view <iid>, links <iid>, create, edit <iid>, close <iid>, reopen <iid>, comment <iid>
 flags{list}:
-  --state <open|closed|all>, --label, --author <user>, --assignee <user>, --milestone <name>, --limit <n> (default 30), --fields <a,b,c>
+  --state <open|closed|all>, --label, --author <user|@me>, --assignee <user|@me>, --milestone <name>, --limit <n> (default 30), --fields <a,b,c>
 flags{view}:
   --comments! (include discussion notes), --full! (full body)
 flags{links}:
@@ -153,6 +157,8 @@ flags{reopen}:
   (none)
 flags{comment}:
   --body <text> or --body-file <path> (required)
+notes:
+  @me in a user flag names the authenticated user.
 examples:
   glab-axi issue list --state opened --label bug
   glab-axi issue view 42 --comments
@@ -170,8 +176,8 @@ async function issueList(args: string[], ctx?: RepoContext): Promise<string> {
   const { extraDefs } = parseFields(fieldsArg, LIST_EXTRA_FIELDS);
   const state = mapState(takeFlag(args, "--state"));
   const label = takeFlag(args, "--label");
-  const author = takeFlag(args, "--author");
-  const assignee = takeFlag(args, "--assignee");
+  const author = await resolveUsername(takeFlag(args, "--author"), ctx);
+  const assignee = await resolveUsername(takeFlag(args, "--assignee"), ctx);
   const milestone = takeFlag(args, "--milestone");
   const limit = parseLimit(takeFlag(args, "--limit"), 30);
 
