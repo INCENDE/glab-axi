@@ -382,7 +382,7 @@ notes:
   cancel is a no-op (already: true) on a pipeline that already finished.
   status, view and jobs (and mr checks) add a stuck section listing any pending job no active runner can take, with the reason (e.g. no runner carries its tags). Such a job is blocked and will never start on its own, so a poller should escalate rather than keep waiting. verdict stays running, since the pipeline has not finished.
   jobs, view, status and watch list every job of the pipeline, walking all pages up to ${LIST_ALL_MAX_ROWS} jobs; past that the walk stops and says truncated: jobs, since the counts are then floors and the verdict may miss a job.
-  log strips ANSI escapes before measuring; a truncated log also spills the full trace to a local temp file (full_log) to grep instead of paying for --full.
+  log prints the trace as plain text lines under log[N]:, after a job_log header. It strips ANSI escapes and keeps only the final state of a line a progress meter redrew with carriage returns (what a terminal shows), before measuring; a truncated log shows only whole lines from the tail and also spills the full trace to a local temp file (full_log) to grep instead of paying for --full.
 examples:
   glab-axi ci list --ref main --status failed
   glab-axi ci view 12345
@@ -823,29 +823,80 @@ function stripAnsi(text: string): string {
   return text.replace(ANSI_PATTERN, "");
 }
 
+/**
+ * Resolve carriage returns the way a terminal shows them: each line keeps only
+ * its last non-empty `\r` segment. A progress meter (curl, dpkg) redraws itself
+ * with a bare `\r`, so one line carries every intermediate state, which printed
+ * as is reads as those states run together; the last segment is the final one.
+ *
+ * An empty segment overwrites nothing, so it is skipped; that is also how the
+ * `\r` of a CRLF line end goes, which the runner writes after every section
+ * marker. A terminal would still show the tail of a longer earlier segment past
+ * a shorter later one; meters redraw full width, so that tail is not kept.
+ */
+function overprint(trace: string): string {
+  if (!trace.includes("\r")) return trace;
+  return trace
+    .split("\n")
+    .map((line) => {
+      const segments = line.split("\r");
+      return segments.findLast((seg) => seg !== "") ?? "";
+    })
+    .join("\n");
+}
+
 /** Spill the whole trace beside its job id; see `spillText`. */
 function spillLog(jobId: number, trace: string): string | undefined {
   return spillText(`${jobId}-trace.log`, trace);
 }
 
+/**
+ * Split a trace into the lines to print. A trailing newline ends the last line
+ * rather than starting an empty one.
+ */
+function traceLines(trace: string): string[] {
+  if (trace === "") return [];
+  const lines = trace.split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+/**
+ * The `log[N]:` block: the trace as plain text lines, indented under its label
+ * the way `help[]` is, so the log reads and greps as lines instead of one
+ * escaped string, and no line of it can pass for a key of the envelope above.
+ */
+function renderLogLines(lines: string[]): string {
+  if (lines.length === 0) return "log[0]:";
+  return `log[${lines.length}]:\n${lines.map((l) => `  ${l}`).join("\n")}`;
+}
+
 async function ciLog(args: string[], ctx?: RepoContext): Promise<string> {
   const full = takeBoolFlag(args, "--full");
   const jobId = takeNumber(args, "job");
-  // Strip before measuring: the lengths reported and the tail sliced must
-  // describe the log the agent is actually shown.
-  const trace = stripAnsi(
-    await glRaw(`projects/${requireProject(ctx)}/jobs/${jobId}/trace`, { ctx }),
+  // Clean before measuring: the lengths reported, the tail sliced and the
+  // spilled file must all describe the log the agent is actually shown.
+  const trace = overprint(
+    stripAnsi(
+      await glRaw(jobPath(ctx, jobId, "/trace"), {
+        ctx,
+      }),
+    ),
   );
 
   const originalLength = trace.length;
   const truncated = !full && originalLength > LOG_TAIL_CHARS;
-  const log = truncated ? trace.slice(originalLength - LOG_TAIL_CHARS) : trace;
+  let log = truncated ? trace.slice(originalLength - LOG_TAIL_CHARS) : trace;
+  // The tail starts mid-line; drop that fragment so every printed line is
+  // whole, unless the tail is one unbroken line with nothing else to show.
+  if (truncated) {
+    const firstBreak = log.indexOf("\n");
+    if (firstBreak !== -1 && firstBreak < log.length - 1) {
+      log = log.slice(firstBreak + 1);
+    }
+  }
 
-  const envelope: Record<string, Json> = {
-    job: jobId,
-    log,
-    truncated,
-  };
+  const envelope: Record<string, Json> = { job: jobId, truncated };
   let logFile: string | undefined;
   if (truncated) {
     envelope.original_length = originalLength;
@@ -853,7 +904,10 @@ async function ciLog(args: string[], ctx?: RepoContext): Promise<string> {
     if (logFile) envelope.full_log = logFile;
   }
 
-  const blocks: Array<string | undefined> = [encode({ job_log: envelope })];
+  const blocks: Array<string | undefined> = [
+    encode({ job_log: envelope }),
+    renderLogLines(traceLines(log)),
+  ];
   if (truncated) {
     blocks.push(
       renderHelp(
@@ -863,7 +917,7 @@ async function ciLog(args: string[], ctx?: RepoContext): Promise<string> {
           id: jobId,
           repo: ctx,
           logFile,
-          shown: LOG_TAIL_CHARS,
+          shown: log.length,
           total: originalLength,
         }),
       ),

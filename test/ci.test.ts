@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Mock the gl executor so no real glab/network is touched.
@@ -71,6 +72,7 @@ const ctx: RepoContext = {
   source: "flag",
 };
 const PID = encodeURIComponent("group/project");
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
 beforeEach(() => {
   glApiMock.mockReset();
@@ -538,6 +540,80 @@ describe("ci log", () => {
     expect(out).toContain("truncated: false");
     expect(out).toContain("short log");
   });
+
+  // Regression: the trace used to render as one quoted TOON value with every
+  // newline escaped, so it could be neither read nor grepped line by line.
+  // The fixture is a trimmed real trace from a runner with timestamps on: the
+  // 32-char `<time> <stream><O|E><+| >` prefix, colour codes, `\r\e[0K` after
+  // each section marker, and a curl progress meter redrawn with bare `\r`.
+  it("prints a real trace as plain text lines under the job_log header", async () => {
+    const raw = readFileSync(
+      join(FIXTURES, "ci-trace-timestamped.txt"),
+      "utf-8",
+    );
+    // Guard the fixture itself: each feature the printed lines rely on.
+    expect(raw).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]{15}Z \d\d[OE][ +]/);
+    // eslint-disable-next-line no-control-regex -- the trace's ANSI escapes are what is being checked
+    expect(raw).toMatch(/section_start:\d+:\w+\r\u001B\[0K\n/);
+    expect(raw).toContain("\u001B[36;1m");
+    // eslint-disable-next-line no-control-regex -- the trace's ANSI escapes are what is being checked
+    expect(raw).toMatch(/\r(?!\n|\u001B\[0K)/);
+    glRawMock.mockResolvedValueOnce(raw);
+    const out = await ciCommand(["log", "67890"], ctx);
+    expect(out).toBe(
+      [
+        "job_log:",
+        "  job: 67890",
+        "  truncated: false",
+        "log[13]:",
+        "  2026-09-30T10:41:01.646455Z 00O Running with gitlab-runner 19.3.2 (23a5dafc)",
+        "  2026-09-30T10:41:01.646848Z 00O section_start:1790764861:prepare_executor",
+        '  2026-09-30T10:41:01.646855Z 00O+Preparing the "docker-autoscaler" executor',
+        "  2026-09-30T10:41:12.049131Z 00O section_end:1790764872:get_sources",
+        "  2026-09-30T10:41:12.050813Z 00O+section_start:1790764872:step_script",
+        '  2026-09-30T10:41:12.050826Z 00O+Executing "step_script" stage of the job script',
+        "  2026-09-30T10:41:30.838072Z 01E #9 0.297   % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current",
+        "    0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0",
+        "    8  171M    8 14.9M    0     0  30.5M      0  0:00:05 --:--:--  0:00:05 30.5M",
+        "  100  171M  100  171M    0     0  54.9M      0  0:00:03  0:00:03 --:--:-- 54.9M",
+        "  2026-09-30T10:41:47.672254Z 00O section_end:1790764907:step_script",
+        "  2026-09-30T10:41:48.519961Z 00O section_end:1790764908:cleanup_file_variables",
+        "  2026-09-30T10:41:48.537152Z 00O Job succeeded",
+      ].join("\n"),
+    );
+  });
+
+  // Regression: only CRLF was handled, so a meter's every redraw printed run
+  // together on one line. A terminal shows the last one, and so does this.
+  it("keeps only what a terminal shows of a line redrawn with bare carriage returns", async () => {
+    glRawMock.mockResolvedValueOnce(
+      "(Reading database ... \r(Reading database ... 50%\r(Reading database ... 100%\r\n" +
+        "done\r\n" +
+        "trailing redraw\r\r\n",
+    );
+    const out = await ciCommand(["log", "67890"], ctx);
+    expect(out).toContain(
+      "log[3]:\n  (Reading database ... 100%\n  done\n  trailing redraw",
+    );
+    expect(out).not.toContain("\r");
+  });
+
+  it("starts a truncated tail on a whole line", async () => {
+    const trace = "a".repeat(25000) + "\nlast but one\nlast\n";
+    glRawMock.mockResolvedValueOnce(trace);
+    const out = await ciCommand(["log", "67890"], ctx);
+    // The tail begins inside the run of a's; that fragment is dropped.
+    expect(out).toContain("log[2]:\n  last but one\n  last");
+    expect(out).toContain(`original_length: ${trace.length}`);
+    expect(out).toContain("Output shows the last 18 of");
+  });
+
+  it("renders an empty trace as an empty log block", async () => {
+    glRawMock.mockResolvedValueOnce("");
+    const out = await ciCommand(["log", "67890"], ctx);
+    expect(out).toContain("truncated: false");
+    expect(out).toContain("log[0]:");
+  });
 });
 
 describe("ci retry", () => {
@@ -708,6 +784,19 @@ describe("ci log token efficiency (AXI clause 1)", () => {
     expect(path2).toBe(path1);
     expect(readdirSync(dir)).toEqual(before);
     expect(readFileSync(path2!, "utf-8")).toContain("second");
+  });
+
+  it("spills the same carriage-return-resolved text it prints", async () => {
+    const trace =
+      "section_start:1:x\r\n" + "y".repeat(25000) + "\n10%\r100%\nend\n";
+    glRawMock.mockResolvedValueOnce(trace);
+    const out = await ciCommand(["log", "48400"], ctx);
+    const spilled = readFileSync(out.match(/full_log: (\S+)/)![1], "utf-8");
+    expect(spilled).toBe(
+      "section_start:1:x\n" + "y".repeat(25000) + "\n100%\nend\n",
+    );
+    expect(out).toContain(`original_length: ${spilled.length}`);
+    expect(out).toContain("  100%\n  end");
   });
 
   it("measures the log it actually shows, not the raw ANSI byte count", async () => {
