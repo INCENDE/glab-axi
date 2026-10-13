@@ -192,6 +192,21 @@ describe("mr view", () => {
     expect(out).toContain("pipeline: success");
   });
 
+  it("--full lists the issues it closes on merge", async () => {
+    glApiMock.mockResolvedValueOnce(mr({ project_id: 1 }));
+    glApiMock.mockResolvedValueOnce([
+      { iid: 276, project_id: 1, title: "Old bug", state: "opened" },
+      { iid: 9, project_id: 5, title: "Other", state: "closed" },
+    ]);
+    const out = await mrCommand(["view", "42", "--full"], ctx);
+    expect(glApiMock.mock.calls[1][0]).toBe(
+      `projects/${PID}/merge_requests/42/closes_issues?per_page=100`,
+    );
+    expect(out).toContain("closes_issues[2]{ref,title,state}:");
+    expect(out).toContain("#276,Old bug,opened");
+    expect(out).toContain("project 5#9,Other,closed");
+  });
+
   it("--full exposes the head SHA from `sha`", async () => {
     glApiMock.mockResolvedValueOnce(mr({ sha: "abc1234def" }));
     const out = await mrCommand(["view", "42", "--full"], ctx);

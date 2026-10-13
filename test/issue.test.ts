@@ -179,6 +179,34 @@ describe("issue view", () => {
     expect(out).toContain("v1.0");
   });
 
+  it("--full lists the merge requests that mention or close it", async () => {
+    glApiMock.mockResolvedValueOnce(issue({ project_id: 1 }));
+    glApiMock.mockResolvedValueOnce([
+      { iid: 7, project_id: 1, title: "Fix it", state: "merged" },
+      {
+        iid: 3,
+        project_id: 2,
+        title: "Elsewhere",
+        state: "opened",
+        references: { full: "other/app!3" },
+      },
+    ]);
+    const out = await issueCommand(["view", "42", "--full"], ctx);
+    expect(glApiMock.mock.calls[1][0]).toBe(
+      `projects/${PID}/issues/42/related_merge_requests?per_page=100`,
+    );
+    expect(out).toContain("related_mrs[2]{ref,title,state}:");
+    expect(out).toContain("!7,Fix it,merged");
+    expect(out).toContain("other/app!3,Elsewhere,opened");
+  });
+
+  it("skips the related-MR call without --full", async () => {
+    glApiMock.mockResolvedValueOnce(issue());
+    const out = await issueCommand(["view", "42"], ctx);
+    expect(glApiMock).toHaveBeenCalledTimes(1);
+    expect(out).not.toContain("related_mrs");
+  });
+
   it("--comments fetches notes and filters system notes", async () => {
     glApiMock.mockResolvedValueOnce(issue());
     glApiMock.mockResolvedValueOnce([

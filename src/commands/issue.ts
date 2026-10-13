@@ -15,6 +15,7 @@ import { getSuggestions } from "../suggestions.js";
 import { refuseSubcommand } from "../refusals.js";
 import { takeFlag, takeBoolFlag, takeNumber, parseLimit } from "../args.js";
 import { parseFields, type FieldSpec } from "../fields.js";
+import { linkedRows } from "../refs.js";
 import {
   resolveUserId,
   resolveUsername,
@@ -152,7 +153,7 @@ subcommands[8]:
 flags{list}:
   --state <open|closed|all>, --label, --author <user|@me>, --assignee <user|@me>, --milestone <name>, --since <date>, --until <date>, --tz <+HH:MM>, --limit <n> (default 30), --fields <a,b,c>
 flags{view}:
-  --comments! (include discussion notes), --full! (full body)
+  --comments! (include discussion notes), --full! (full body, plus the merge requests that mention or close it)
 flags{links}:
   --limit <n> (default 30) - lists related/blocking/blocked-by issues with their relation, iid, title, state
 flags{create}:
@@ -250,6 +251,15 @@ async function issueView(args: string[], ctx?: RepoContext): Promise<string> {
   const issue = await glApi<Json>(issuePath(ctx, iid), { ctx });
 
   const schema = viewSchema(full, includeComments);
+  if (full) {
+    const mrs = await glApi<Json[]>(
+      `${issuePath(ctx, iid, "/related_merge_requests")}?per_page=100`,
+      { ctx },
+    );
+    schema.push(
+      custom("related_mrs", () => linkedRows(mrs, issue.project_id, "!")),
+    );
+  }
   if (includeComments) {
     const notes = await glApi<Json[]>(
       `${issuePath(ctx, iid, "/notes")}?per_page=100&sort=asc`,

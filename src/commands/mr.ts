@@ -19,6 +19,7 @@ import { resolveMrPipeline, fetchJobs, renderSummary } from "./ci.js";
 import { DESCRIPTION_FLAGS, takeBody, truncateBody } from "../body.js";
 import { renderDiff } from "../diff.js";
 import { sleep } from "../sleep.js";
+import { linkedRows } from "../refs.js";
 import { formatCountLine } from "../format.js";
 import { listUpTo } from "../paging.js";
 import { parseOpenWindow } from "../dates.js";
@@ -318,7 +319,7 @@ subcommands[13]:
 flags{list}:
   --state <opened|closed|merged|all>, --source-branch/--head <b>, --target-branch/--base <b>, --label, --author <user|@me>, --assignee <user|@me>, --reviewer <user|@me>, --milestone <name>, --draft!, --since <date>, --until <date>, --tz <+HH:MM>, --limit <n> (default 30), --fields <a,b,c>, --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON)
 flags{view}:
-  --comments! (include discussion notes), --reviews! (approvals + thread resolution + whether a red pipeline blocks merge), --full! (head SHA, merge status, pipeline, full body), --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON); accepts an MR URL in place of the iid
+  --comments! (include discussion notes), --reviews! (approvals + thread resolution + whether a red pipeline blocks merge), --full! (head SHA, merge status, pipeline, full body, the issues it closes on merge), --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON); accepts an MR URL in place of the iid
 flags{diff}:
   --full! (complete unified diff instead of the per-file summary); accepts an MR URL in place of the iid
 flags{create}:
@@ -456,6 +457,17 @@ async function mrView(args: string[], ctx?: RepoContext): Promise<string> {
   const mr = await glApi<Json>(mrPath(target, iid), { ctx: target });
 
   const schema = viewSchema(full, includeComments);
+  if (full) {
+    // What GitLab will close on merge, parsed from the description's closing
+    // pattern - the way to check a "Closes #N" line took.
+    const closes = await glApi<Json[]>(
+      `${mrPath(target, iid, "/closes_issues")}?per_page=100`,
+      { ctx: target },
+    );
+    schema.push(
+      custom("closes_issues", () => linkedRows(closes, mr.project_id, "#")),
+    );
+  }
   if (includeComments) {
     const notes = await glApi<Json[]>(
       `${mrPath(target, iid, "/notes")}?per_page=100&sort=asc`,
