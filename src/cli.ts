@@ -24,6 +24,7 @@ import { configCommand, CONFIG_HELP } from "./commands/config.js";
 import { uploadCommand, UPLOAD_HELP } from "./commands/upload.js";
 import { snippetCommand, SNIPPET_HELP } from "./commands/snippet.js";
 import { runnerCommand, RUNNER_HELP } from "./commands/runner.js";
+import { packageCommand, PACKAGE_HELP } from "./commands/package.js";
 import { activityCommand, ACTIVITY_HELP } from "./commands/activity.js";
 import { epicCommand, EPIC_HELP } from "./commands/epic.js";
 
@@ -33,8 +34,8 @@ export const DESCRIPTION =
 export const VERSION = readPackageVersion();
 
 export const TOP_HELP = `usage: glab-axi [command] [args] [flags]
-commands[20]:
-  (none)=dashboard, issue, mr, epic, ci, project, repo, label, variable, secret, release, snippet, upload, runner, search, activity, api, auth, config, setup
+commands[21]:
+  (none)=dashboard, issue, mr, epic, ci, project, repo, label, variable, secret, release, package, snippet, upload, runner, search, activity, api, auth, config, setup
 flags[5]:
   -R/--repo <[host/]group/project> (after command), accepts space or equals form
   --group <group[/subgroup]> (after command) scopes issue list, mr list, project list, search, activity, and epic to a group; cannot be combined with -R
@@ -81,6 +82,7 @@ const COMMAND_HELP: Record<string, string> = {
   upload: UPLOAD_HELP,
   snippet: SNIPPET_HELP,
   runner: RUNNER_HELP,
+  package: PACKAGE_HELP,
   activity: ACTIVITY_HELP,
   epic: EPIC_HELP,
   setup: SETUP_HELP,
@@ -105,6 +107,7 @@ const RAW_COMMANDS: Record<string, Cmd> = {
   upload: uploadCommand,
   snippet: snippetCommand,
   runner: runnerCommand,
+  package: packageCommand,
   activity: activityCommand,
   epic: epicCommand,
 };

@@ -60,7 +60,7 @@ const table: Entry[] = [
   {
     match: (c) => c.domain === "home",
     lines: () => [
-      "Run `glab-axi <command> <subcommand>` — commands: issue, mr, epic, ci, project, repo, label, variable, secret, release, snippet, upload, runner, search, activity, api, auth",
+      "Run `glab-axi <command> <subcommand>` — commands: issue, mr, epic, ci, project, repo, label, variable, secret, release, package, snippet, upload, runner, search, activity, api, auth",
     ],
   },
 
