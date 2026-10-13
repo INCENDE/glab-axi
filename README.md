@@ -128,7 +128,7 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 | Command   | What it does |
 |-----------|--------------|
 | (none)    | Dashboard of the current project |
-| `issue`   | list / view / links / create / edit / close / reopen / comment (`list` takes `--since`/`--until`/`--tz`, and pages past 100 rows) |
+| `issue`   | list / view / links / create / edit / close / reopen / comment (`list` takes `--since`/`--until`/`--tz` and `--group`, and pages past 100 rows) |
 | `mr`      | list / view / create / update / merge / approve / unapprove / checks / diff / comment (by IID; `view`, `merge`, `checks`, and `diff` also take a full MR URL). `checks` and `view --reviews` report whether a red pipeline actually blocks merge; `create --approvals-required <n>` sets the MR's approval rule at creation |
 | `ci`      | list / view / status / jobs / watch / log / lint / run / retry / cancel (pipelines; `watch` blocks until a pipeline finishes and exits non-zero if it did not succeed; `lint` validates a `.gitlab-ci.yml` and exits non-zero when invalid) |
 | `project` | view / list / create / delete (`delete` names its target and requires `--yes`) |
@@ -140,7 +140,7 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 | `snippet` | list / view / create / edit / delete (multi-file personal snippets; host-scoped, by global id) |
 | `upload`  | upload a file and return its embed markdown/url/alt (binary-safe; for embedding evidence in issues and MRs) |
 | `runner`  | list / view (introspect the runners that serve a project; executor type is not exposed by the API) |
-| `search`  | issues / mrs / projects |
+| `search`  | issues / mrs / projects (`--group` narrows to a group) |
 | `api`     | raw GitLab REST passthrough with a `{project}` (or `:id`) placeholder |
 | `auth`    | status / git-credential (host-scoped credentials and install introspection - see [Credentials](#credentials)) |
 | `config`  | get (read-only configuration introspection; refuses credential keys) |
@@ -175,6 +175,10 @@ GITLAB_HOST=gitlab.example.com glab-axi mr list
 # host-level op on a self-hosted instance, no project involved
 glab-axi search projects backend --host gitlab.example.com
 ```
+
+### Group scope
+
+`--group <group[/subgroup]>`, placed after the command, scopes `issue list`, `mr list`, `project list`, and `search` to a whole group (subgroups included). It cannot be combined with `-R`: two scopes have no defined precedence, so the pair is a `VALIDATION_ERROR`. The host comes from `--host`, `GITLAB_HOST`, or the current directory's GitLab remote, in that order. A single-project command given only `--group` fails loud and names the `-R` it needs rather than picking a project.
 
 ### Projects and their repositories
 

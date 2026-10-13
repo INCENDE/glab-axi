@@ -1,4 +1,4 @@
-import { glApiList, type Json } from "../gl.js";
+import { glApiList, scopeBase, type Json } from "../gl.js";
 import { AxiError } from "../errors.js";
 import type { RepoContext } from "../context.js";
 import { formatCountLine } from "../format.js";
@@ -81,7 +81,8 @@ flags:
 notes:
   Searches GitLab globally (scope=issues|merge_requests|projects) across all
   projects you can access, not just the current repo. The query is the text
-  after the type and may contain spaces.
+  after the type and may contain spaces. --group <path> searches one group
+  (and its subgroups) instead.
 examples:
   glab-axi search issues "login bug"
   glab-axi search mrs "flaky test"
@@ -116,8 +117,10 @@ async function runSearch(
   params.set("search", query);
   params.set("per_page", String(limit));
 
+  // Global by default; --group narrows to the group's own search endpoint.
+  const base = ctx?.group ? `${scopeBase(ctx)}/search` : "search";
   const { data: results, total: totalCount } = await glApiList<Json>(
-    `search?${params.toString()}`,
+    `${base}?${params.toString()}`,
     { ctx },
   );
   const isEmpty = results.length === 0;

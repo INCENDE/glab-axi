@@ -3,6 +3,7 @@ import {
   glApiResult,
   projectId,
   requireProject,
+  scopeBase,
   errorBody,
   type ExecResult,
   type Json,
@@ -445,7 +446,7 @@ async function mrList(args: string[], ctx?: RepoContext): Promise<string> {
   params.set("per_page", String(limit));
   params.set("order_by", "updated_at");
 
-  const base = `projects/${requireProject(ctx)}/merge_requests`;
+  const base = `${scopeBase(ctx)}/merge_requests`;
   if (machine.jqExpr !== undefined || machine.raw) {
     // Raw output is one request: the caller gets GitLab's page, not our walk.
     return machineOutput(`${base}?${params.toString()}`, ctx, machine);

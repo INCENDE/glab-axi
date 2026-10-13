@@ -28,6 +28,14 @@ vi.mock("../src/gl.js", () => {
     glApiResult: vi.fn(),
     projectId: (ctx?: { project: string }) =>
       ctx ? encodeURIComponent(ctx.project) : "{project}",
+    scopeBase: (ctx?: { project?: string; group?: string }) =>
+      ctx?.group
+        ? `groups/${encodeURIComponent(ctx.group)}`
+        : `projects/${encodeURIComponent(ctx?.project ?? "")}`,
+    requireGroup: (ctx?: { group?: string }) => {
+      if (!ctx?.group) throw new Error("no group");
+      return encodeURIComponent(ctx.group);
+    },
     requireProject: (ctx?: { project: string }) => {
       if (!ctx) throw new Error("no project");
       return encodeURIComponent(ctx.project);

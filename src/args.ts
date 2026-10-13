@@ -132,7 +132,7 @@ export function parseLimit(raw: string | undefined, fallback = 30): number {
 // ---------------------------------------------------------------------------
 
 /** Flags accepted everywhere, so no per-subcommand help block declares them. */
-const UNIVERSAL_FLAGS = new Set(["--help", "-h", "-R", "--repo"]);
+const UNIVERSAL_FLAGS = new Set(["--help", "-h", "-R", "--repo", "--group"]);
 
 /**
  * Pull every flag token out of a help block's prose, along with which of them

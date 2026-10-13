@@ -17,6 +17,14 @@ vi.mock("../src/gl.js", () => {
     runJq: vi.fn(),
     projectId: (ctx?: { project: string }) =>
       ctx ? encodeURIComponent(ctx.project) : "{project}",
+    scopeBase: (ctx?: { project?: string; group?: string }) =>
+      ctx?.group
+        ? `groups/${encodeURIComponent(ctx.group)}`
+        : `projects/${encodeURIComponent(ctx?.project ?? "")}`,
+    requireGroup: (ctx?: { group?: string }) => {
+      if (!ctx?.group) throw new Error("no group");
+      return encodeURIComponent(ctx.group);
+    },
     requireProject: (ctx?: { project: string }) => {
       if (!ctx) throw new Error("no project");
       return encodeURIComponent(ctx.project);
@@ -1406,7 +1414,22 @@ describe("mr merge failure diagnosis (AXI clause 6 + 9)", () => {
   });
 });
 
-describe("mr list window", () => {
+describe("mr list scope and window", () => {
+  it("--group lists merge requests across the group", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    const out = await mrCommand(["list"], {
+      host: "gitlab.example.com",
+      group: "my-org/platform",
+      source: "flag",
+    });
+    expect(String(glApiMock.mock.calls[0][0])).toMatch(
+      new RegExp(
+        `^groups/${encodeURIComponent("my-org/platform")}/merge_requests\\?`,
+      ),
+    );
+    expect(out).toContain("--group my-org/platform");
+  });
+
   it("--since narrows on updated_at", async () => {
     glApiMock.mockResolvedValueOnce([]);
     await mrCommand(["list", "--since", "2026-09-01", "--tz", "+08:00"], ctx);

@@ -16,6 +16,14 @@ vi.mock("../src/gl.js", () => {
     glApiResult: vi.fn(),
     projectId: (ctx?: { project: string }) =>
       ctx ? encodeURIComponent(ctx.project) : "{project}",
+    scopeBase: (ctx?: { project?: string; group?: string }) =>
+      ctx?.group
+        ? `groups/${encodeURIComponent(ctx.group)}`
+        : `projects/${encodeURIComponent(ctx?.project ?? "")}`,
+    requireGroup: (ctx?: { group?: string }) => {
+      if (!ctx?.group) throw new Error("no group");
+      return encodeURIComponent(ctx.group);
+    },
     requireProject: (ctx?: { project: string }) => {
       if (!ctx) throw new Error("no project");
       return encodeURIComponent(ctx.project);
@@ -397,7 +405,22 @@ describe("issue list total count (AXI clause 4)", () => {
   });
 });
 
-describe("issue list window and paging", () => {
+describe("issue list scope, window, and paging", () => {
+  const groupCtx: RepoContext = {
+    host: "gitlab.example.com",
+    group: "my-org/platform",
+    source: "flag",
+  };
+
+  it("--group lists across the group and carries --group in the hints", async () => {
+    glApiMock.mockResolvedValueOnce([issue()]);
+    const out = await issueCommand(["list"], groupCtx);
+    expect(String(glApiMock.mock.calls[0][0])).toMatch(
+      new RegExp(`^groups/${encodeURIComponent("my-org/platform")}/issues\\?`),
+    );
+    expect(out).toContain("issue view <iid> --group my-org/platform");
+  });
+
   it("--since/--until become updated_after/updated_before in --tz", async () => {
     glApiMock.mockResolvedValueOnce([]);
     await issueCommand(

@@ -1,4 +1,10 @@
-import { glApi, glApiList, requireProject, type Json } from "../gl.js";
+import {
+  glApi,
+  glApiList,
+  requireProject,
+  scopeBase,
+  type Json,
+} from "../gl.js";
 import { listUpTo } from "../paging.js";
 import { parseOpenWindow } from "../dates.js";
 import { AxiError } from "../errors.js";
@@ -163,8 +169,10 @@ notes:
   --since/--until filter on updated_at (a bare YYYY-MM-DD spans the whole day in --tz, default the machine offset).
   @me in a user flag names the authenticated user.
   --limit above 100 pages transparently; GitLab caps a single page at 100.
+  --group <group[/subgroup]> lists across every project in the group; view/edit/close still need a project.
 examples:
   glab-axi issue list --state opened --label bug
+  glab-axi issue list --group my-org/platform --since 2026-08-01 --limit 200
   glab-axi issue view 42 --comments
   glab-axi issue links 42
   glab-axi issue create --title "Fix X" --body-file ./desc.md
@@ -202,7 +210,7 @@ async function issueList(args: string[], ctx?: RepoContext): Promise<string> {
   params.set("order_by", "updated_at");
 
   const { data: items, total: totalCount } = await listUpTo<Json>(
-    `projects/${requireProject(ctx)}/issues`,
+    `${scopeBase(ctx)}/issues`,
     params,
     limit,
     { ctx },

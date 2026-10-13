@@ -16,6 +16,14 @@ vi.mock("../src/gl.js", () => {
     glApiResult: vi.fn(),
     projectId: (ctx?: { project: string }) =>
       ctx ? encodeURIComponent(ctx.project) : "{project}",
+    scopeBase: (ctx?: { project?: string; group?: string }) =>
+      ctx?.group
+        ? `groups/${encodeURIComponent(ctx.group)}`
+        : `projects/${encodeURIComponent(ctx?.project ?? "")}`,
+    requireGroup: (ctx?: { group?: string }) => {
+      if (!ctx?.group) throw new Error("no group");
+      return encodeURIComponent(ctx.group);
+    },
     requireProject: (ctx?: { project: string }) => {
       if (!ctx) throw new Error("no project");
       return encodeURIComponent(ctx.project);
@@ -200,5 +208,22 @@ describe("search router", () => {
     const out = await searchCommand(["issues", "login"]);
     expect(glApiMock.mock.calls[0][0]).toContain("scope=issues");
     expect(out).toContain("issues[1]");
+  });
+});
+
+describe("search --group", () => {
+  it("uses the group's search endpoint instead of global search", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    await searchCommand(["issues", "login"], {
+      host: "gitlab.example.com",
+      group: "my-org/platform",
+      source: "flag",
+    });
+    const path = String(glApiMock.mock.calls[0][0]);
+    expect(path).toMatch(
+      new RegExp(`^groups/${encodeURIComponent("my-org/platform")}/search\\?`),
+    );
+    expect(path).toContain("scope=issues");
+    expect(path).toContain("search=login");
   });
 });

@@ -30,6 +30,10 @@ export interface SuggestionCtx {
  */
 export function repoFlag(c: SuggestionCtx): string {
   const r = c.repo;
+  if (r?.group) {
+    const host = r.hostSource === "flag" && r.host ? ` --host ${r.host}` : "";
+    return ` --group ${r.group}${host}`;
+  }
   if (r && r.source === "flag") {
     // A host-only context (--host, no project) carries its host forward as
     // --host, never as a `-R host/undefined` that our own parser would reject.

@@ -5,6 +5,7 @@ import {
   projectId,
   requireProject,
   type Json,
+  scopeBase,
 } from "../gl.js";
 import { AxiError, scrubTool } from "../errors.js";
 import { parseRepoArg, type RepoContext } from "../context.js";
@@ -56,7 +57,7 @@ subcommands[4]:
 flags{view}:
   (none — addresses the resolved project)
 flags{list}:
-  --search <q>, --limit <n> (default 30)
+  --search <q>, --limit <n> (default 30); with --group <path>, lists the group's projects (subgroups included)
 flags{create}:
   --public! | --internal! | --private! (visibility; default private), --description <text>, --readme! (initialize with a README), --template <owner/repo> | --clone! (GitHub concepts; refused with guidance)
 flags{delete}:
@@ -93,13 +94,16 @@ async function projectList(args: string[], ctx?: RepoContext): Promise<string> {
   const limit = parseLimit(takeFlag(args, "--limit"), 30);
 
   const params = new URLSearchParams();
-  params.set("membership", "true");
+  // A group lists its projects (subgroups included); otherwise your own.
+  if (!ctx?.group) params.set("membership", "true");
+  else params.set("include_subgroups", "true");
   params.set("per_page", String(limit));
   params.set("order_by", "last_activity_at");
   if (search) params.set("search", search);
 
+  const base = ctx?.group ? `${scopeBase(ctx)}/projects` : "projects";
   const { data: items, total: totalCount } = await glApiList<Json>(
-    `projects?${params.toString()}`,
+    `${base}?${params.toString()}`,
     { ctx },
   );
   const isEmpty = items.length === 0;

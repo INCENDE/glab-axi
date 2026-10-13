@@ -33,16 +33,19 @@ export const VERSION = readPackageVersion();
 export const TOP_HELP = `usage: glab-axi [command] [args] [flags]
 commands[18]:
   (none)=dashboard, issue, mr, ci, project, repo, label, variable, secret, release, snippet, upload, runner, search, api, auth, config, setup
-flags[4]:
+flags[5]:
   -R/--repo <[host/]group/project> (after command), accepts space or equals form
+  --group <group[/subgroup]> (after command) scopes issue list, mr list, project list, and search to a group; cannot be combined with -R
   --host <host> (after command) targets a self-hosted instance for host-level ops (search, project list, api user) - the flag form of GITLAB_HOST
   --help, -v/-V/--version
 notes:
   IID-addressed: issues and merge requests use their project-scoped IID (the number in the URL).
   --host and GITLAB_HOST select only the host; -R selects a project (and may carry its host). A host-only -R errors - use --host.
+  --group takes its host from --host, GITLAB_HOST, or the current directory's GitLab remote, in that order.
 examples:
   glab-axi
   glab-axi issue list --state opened
+  glab-axi issue list --group my-org/platform
   glab-axi mr view 42 --full
   glab-axi mr list -R gitlab.example.com/group/project
   glab-axi search projects backend --host gitlab.example.com
@@ -127,7 +130,7 @@ export async function main(
       getCommandHelp: (command) => COMMAND_HELP[command],
       resolveContext: ({ args }) => {
         const parsed = parseRepoContextArgs(args);
-        return resolveRepo(parsed.repoFlag, parsed.hostFlag);
+        return resolveRepo(parsed.repoFlag, parsed.hostFlag, parsed.groupFlag);
       },
     });
   } catch (error) {
@@ -187,18 +190,20 @@ function withRepoContext(
 }
 
 /**
- * Extract and strip the `-R`/`--repo` and `--host` flags (space or equals form).
+ * Extract and strip the `-R`/`--repo`, `--host`, and `--group` flags (space or equals form).
  * Both are global selectors handled here so every command routes through one
  * place; stripping them here is also why they never reach `rejectUnknownFlags`.
  */
 export function parseRepoContextArgs(args: string[]): {
   repoFlag: string | undefined;
   hostFlag: string | undefined;
+  groupFlag: string | undefined;
   strippedArgs: string[];
 } {
   const stripped: string[] = [];
   let repoFlag: string | undefined;
   let hostFlag: string | undefined;
+  let groupFlag: string | undefined;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if ((arg === "-R" || arg === "--repo") && index + 1 < args.length) {
@@ -223,7 +228,16 @@ export function parseRepoContextArgs(args: string[]): {
       hostFlag = arg.slice("--host=".length);
       continue;
     }
+    if (arg === "--group" && index + 1 < args.length) {
+      groupFlag = args[index + 1];
+      index++;
+      continue;
+    }
+    if (arg.startsWith("--group=") && arg.length > "--group=".length) {
+      groupFlag = arg.slice("--group=".length);
+      continue;
+    }
     stripped.push(arg);
   }
-  return { repoFlag, hostFlag, strippedArgs: stripped };
+  return { repoFlag, hostFlag, groupFlag, strippedArgs: stripped };
 }

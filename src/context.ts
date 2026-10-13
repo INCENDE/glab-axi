@@ -12,6 +12,13 @@ export interface RepoContext {
    * known but no project is - host-level ops (search, project list, api user).
    */
   project?: string;
+  /**
+   * Full group path (`group` or `group/subgroup`) when the caller selected a
+   * group with `--group`. Mutually exclusive with `project`: a group-scoped
+   * context lists across every project in the group, and group-only concepts
+   * (epics) live here.
+   */
+  group?: string;
   /** How the project was resolved. */
   source: "flag" | "git";
   /** Set when --host independently overrides the project's resolved host. */
@@ -32,7 +39,48 @@ export interface RepoContext {
 export function resolveRepo(
   flagValue?: string,
   hostFlag?: string,
+  groupFlag?: string,
 ): RepoContext | undefined {
+  const group = groupFlag?.trim().replace(/^\/+|\/+$/g, "");
+  if (groupFlag !== undefined && !group) {
+    throw new AxiError(
+      "--group needs a group path, e.g. --group my-org/platform",
+      "VALIDATION_ERROR",
+    );
+  }
+  // A group and a project are two scopes with no precedence between them, so
+  // naming both is an error rather than a silent pick of one.
+  if (group && flagValue) {
+    throw new AxiError(
+      "--group and -R/--repo select different scopes; pass one of them",
+      "VALIDATION_ERROR",
+      [
+        `Run with --group ${group} to list across the group`,
+        `Run with -R ${flagValue} to list one project`,
+      ],
+    );
+  }
+  if (group) {
+    // The host comes from --host/GITLAB_HOST, else from the current directory's
+    // remote, so an agent standing in a project can reach its group unadorned.
+    const host =
+      hostFlag?.trim() ||
+      process.env["GITLAB_HOST"]?.trim() ||
+      parseGitRemote()?.host;
+    if (!host) {
+      throw new AxiError(
+        `--group ${group} names a group but no host, and the current directory is not a GitLab repository to infer one from`,
+        "VALIDATION_ERROR",
+        ["Select the host with --host <host> (or GITLAB_HOST=<host>)"],
+      );
+    }
+    return {
+      host,
+      group,
+      source: "flag",
+      ...(hostFlag?.trim() ? { hostSource: "flag" as const } : {}),
+    };
+  }
   let ctx: RepoContext | undefined;
   if (flagValue) {
     ctx = parseRepoArg(flagValue, "flag");

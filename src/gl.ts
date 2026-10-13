@@ -70,6 +70,16 @@ export function projectId(ctx?: RepoContext): string {
 
 /** Return the encoded project id, or throw an actionable error if unresolved. */
 export function requireProject(ctx?: RepoContext): string {
+  if (ctx?.group && !ctx.project) {
+    throw new AxiError(
+      `--group ${ctx.group} scopes list commands only; this command needs a single project`,
+      "VALIDATION_ERROR",
+      [
+        `Pass -R ${ctx.group}/<project> instead of --group`,
+        `Run \`glab-axi project list --group ${ctx.group}\` to see the projects in the group`,
+      ],
+    );
+  }
   if (!ctx?.project) {
     throw new AxiError(
       "Could not determine the target GitLab project",
@@ -81,6 +91,31 @@ export function requireProject(ctx?: RepoContext): string {
     );
   }
   return encodeURIComponent(ctx.project);
+}
+
+/**
+ * The REST base for a scoped list: `groups/<id>` when the context names a
+ * group, else `projects/<id>`. Issues, merge requests, and the activity digest
+ * exist at both levels with the same shape, so one helper keeps every list
+ * command from growing a second code path per scope.
+ */
+export function scopeBase(ctx?: RepoContext): string {
+  if (ctx?.group) return `groups/${encodeURIComponent(ctx.group)}`;
+  return `projects/${requireProject(ctx)}`;
+}
+
+/** Return the encoded group id, or throw an actionable error if no group was named. */
+export function requireGroup(ctx?: RepoContext): string {
+  if (!ctx?.group) {
+    throw new AxiError(
+      "This command is group-scoped and needs --group <path>",
+      "VALIDATION_ERROR",
+      [
+        "Pass --group <group[/subgroup]> after the command, e.g. `glab-axi epic list --group my-org/platform`",
+      ],
+    );
+  }
+  return encodeURIComponent(ctx.group);
 }
 
 function envFor(ctx?: RepoContext): NodeJS.ProcessEnv {
