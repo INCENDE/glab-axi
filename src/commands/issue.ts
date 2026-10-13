@@ -158,7 +158,7 @@ export const ISSUE_HELP = `usage: glab-axi issue <subcommand> [flags]
 subcommands[9]:
   list, view <iid>, links <iid>, link <iid> <target>, create, edit <iid>, close <iid>, reopen <iid>, comment <iid>
 flags{list}:
-  --state <open|closed|all>, --label, --author <user|@me>, --assignee <user|@me>, --milestone <name>, --since <date>, --until <date>, --tz <+HH:MM>, --limit <n> (default 30), --fields <a,b,c>
+  --search <text> (title and description), --state <open|closed|all>, --label, --author <user|@me>, --assignee <user|@me>, --milestone <name>, --since <date>, --until <date>, --tz <+HH:MM>, --limit <n> (default 30), --fields <a,b,c>
 flags{view}:
   --comments! (include discussion notes), --full! (full body, plus the merge requests that mention or close it), --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON)
 flags{links}:
@@ -183,6 +183,7 @@ notes:
   link is idempotent: a link that already exists with the same type reports already: true; one with another type is refused rather than changed.
 examples:
   glab-axi issue list --state opened --label bug
+  glab-axi issue list --state all --search "login timeout"
   glab-axi issue list --group my-org/platform --since 2026-08-01 --limit 200
   glab-axi issue view 42 --comments
   glab-axi issue view 42 --jq .description
@@ -200,6 +201,7 @@ examples:
 async function issueList(args: string[], ctx?: RepoContext): Promise<string> {
   const fieldsArg = takeFlag(args, "--fields");
   const { extraDefs } = parseFields(fieldsArg, LIST_EXTRA_FIELDS, listSchema);
+  const search = takeFlag(args, "--search");
   const state = mapState(takeFlag(args, "--state"));
   const label = takeFlag(args, "--label");
   const author = await resolveUsername(takeFlag(args, "--author"), ctx);
@@ -214,6 +216,7 @@ async function issueList(args: string[], ctx?: RepoContext): Promise<string> {
 
   const params = new URLSearchParams();
   if (state !== "all") params.set("state", state);
+  if (search) params.set("search", search);
   if (label) params.set("labels", label);
   if (author) params.set("author_username", author);
   if (assignee) params.set("assignee_username", assignee);

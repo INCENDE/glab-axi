@@ -95,6 +95,17 @@ describe("mr list", () => {
     expect(glApiMock.mock.calls[0][0]).toContain("author_username=alice");
   });
 
+  it("passes --search through as GitLab's title/description search", async () => {
+    glApiMock.mockResolvedValueOnce([mr()]);
+    await mrCommand(
+      ["list", "--state", "merged", "--search", "locked recording"],
+      ctx,
+    );
+    const path = glApiMock.mock.calls[0][0] as string;
+    expect(path).toContain("search=locked+recording");
+    expect(path).toContain("state=merged");
+  });
+
   it("requests opened MRs and renders a TOON list with a count", async () => {
     glApiMock.mockResolvedValueOnce([mr(), mr({ iid: 43, title: "Second" })]);
     const out = await mrCommand(["list"], ctx);

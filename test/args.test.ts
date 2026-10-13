@@ -430,6 +430,7 @@ describe("parseHelpFlags", () => {
     const { perSub } = parseHelpFlags(ISSUE_HELP);
     expect(perSub.get("list")).toEqual(
       new Set([
+        "--search",
         "--state",
         "--label",
         "--author",

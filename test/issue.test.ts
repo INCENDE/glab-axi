@@ -97,6 +97,17 @@ describe("issue list", () => {
     expect(glApiMock.mock.calls[0][0]).not.toContain("state=");
   });
 
+  it("passes --search through as GitLab's title/description search", async () => {
+    glApiMock.mockResolvedValueOnce([issue()]);
+    await issueCommand(
+      ["list", "--state", "all", "--search", "page not found"],
+      ctx,
+    );
+    const path = glApiMock.mock.calls[0][0] as string;
+    expect(path).toContain("search=page+not+found");
+    expect(path).not.toContain("state=");
+  });
+
   it("resolves @me to the authenticated user's username", async () => {
     glApiMock.mockResolvedValueOnce({ id: 3, username: "carol" }); // GET user
     glApiMock.mockResolvedValueOnce([issue()]);

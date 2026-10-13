@@ -296,7 +296,7 @@ export const MR_HELP = `usage: glab-axi mr <subcommand> [flags]
 subcommands[13]:
   list, view <iid|url>, create, update <iid>, merge <iid|url>, approve <iid>, unapprove <iid>, checks <iid|url>, diff <iid|url>, comment <iid>, threads <iid|url>, resolve <iid> <thread-id>, unresolve <iid> <thread-id>
 flags{list}:
-  --state <opened|closed|merged|all>, --source-branch/--head <b>, --target-branch/--base <b>, --label, --author <user|@me>, --assignee <user|@me>, --reviewer <user|@me>, --milestone <name>, --draft!, --since <date>, --until <date>, --tz <+HH:MM>, --limit <n> (default 30), --fields <a,b,c>, --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON)
+  --search <text> (title and description), --state <opened|closed|merged|all>, --source-branch/--head <b>, --target-branch/--base <b>, --label, --author <user|@me>, --assignee <user|@me>, --reviewer <user|@me>, --milestone <name>, --draft!, --since <date>, --until <date>, --tz <+HH:MM>, --limit <n> (default 30), --fields <a,b,c>, --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON)
 flags{view}:
   --comments! (include discussion notes), --reviews! (approvals + thread resolution + whether a red pipeline blocks merge), --full! (head SHA, merge status, pipeline, full body, the issues it closes on merge), --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON); accepts an MR URL in place of the iid
 flags{diff}:
@@ -324,6 +324,7 @@ notes:
   merge diagnoses a refusal (conflicts, draft, unresolved discussions, missing approvals, a pending pipeline, etc.) instead of passing through GitLab's opaque error, and suggests the command that clears it. A merge 401 is reported as FORBIDDEN only when GET /user reconfirms the account; a confirmed /user 401 remains AUTH_REQUIRED, and any other reconfirmation result is reported as inconclusive.
 examples:
   glab-axi mr list --state all --head feature-1 --limit 1
+  glab-axi mr list --state merged --search "flaky test"
   glab-axi mr list --reviewer @me
   glab-axi mr view 42 --full
   glab-axi mr view 42 --reviews
@@ -350,6 +351,7 @@ async function mrList(args: string[], ctx?: RepoContext): Promise<string> {
   const machine = takeMachineFlags(args);
   const fieldsArg = takeFlag(args, "--fields");
   const { extraDefs } = parseFields(fieldsArg, LIST_EXTRA_FIELDS, listSchema);
+  const search = takeFlag(args, "--search");
   const state = mapState(takeFlag(args, "--state"));
   // --head/--base are gh-axi-compatible aliases for --source-branch/--target-branch.
   const sourceBranch =
@@ -371,6 +373,7 @@ async function mrList(args: string[], ctx?: RepoContext): Promise<string> {
 
   const params = new URLSearchParams();
   if (state !== "all") params.set("state", state);
+  if (search) params.set("search", search);
   if (sourceBranch) params.set("source_branch", sourceBranch);
   if (targetBranch) params.set("target_branch", targetBranch);
   if (label) params.set("labels", label);
