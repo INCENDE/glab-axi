@@ -1,9 +1,163 @@
 # glab-axi
 
-An [AXI](https://agentskills.io)-compliant CLI that wraps the GitLab [`glab`](https://gitlab.com/gitlab-org/cli) CLI for autonomous agents.
-It is the GitLab twin of [`gh-axi`](https://github.com/kunchenguid/gh-axi): token-efficient [TOON](https://toonformat.dev/) output, minimal default schemas, contextual next-step suggestions, idempotent edits, updates, and deletes, and structured errors on stdout - everything an agent needs to operate GitLab from the shell without burning tokens or guessing.
+`glab-axi` lets an AI coding agent (Claude Code, Codex, OpenCode, and others) work with GitLab from the shell: list and file issues, review and merge merge requests, chase failed pipelines, read files and diffs without cloning, and summarise what a team shipped in a given week.
 
-## Why
+It wraps the official GitLab CLI, [`glab`](https://gitlab.com/gitlab-org/cli), and turns its verbose output into a compact, agent-friendly form ([AXI](https://agentskills.io) style, [TOON](https://toonformat.dev/) output). It is the GitLab twin of [`gh-axi`](https://github.com/kunchenguid/gh-axi).
+
+This repository is a fork of [karotkriss/glab-axi](https://github.com/karotkriss/glab-axi) with extra commands (`activity`, `epic`, `mr threads`, `repo commits`/`file`/`compare`, group scoping) that are not yet in the npm release, so it is installed from source. Follow the steps below.
+
+## Contents
+
+- [Getting started](#getting-started) - install and verify in about ten minutes
+- [Keeping it up to date](#keeping-it-up-to-date)
+- [Troubleshooting](#troubleshooting)
+- [Why glab-axi](#why-glab-axi)
+- [About the npm package](#about-the-npm-package)
+- [Usage](#usage) - command reference
+- [Development](#development), [Releasing](#releasing), [License](#license)
+
+## Getting started
+
+Five steps. Each one ends with a check, so you always know whether it worked before moving on.
+Wherever you see `gitlab.example.com`, replace it with your team's GitLab host (the domain you see in the browser when you open a merge request).
+
+### Before you start
+
+You need three things on your machine:
+
+| Need | Check with | If missing |
+|------|-----------|------------|
+| Node.js 20 or newer | `node --version` | Install from [nodejs.org](https://nodejs.org/) or with your version manager (`mise`, `nvm`, `fnm`) |
+| git | `git --version` | Install from [git-scm.com](https://git-scm.com/) |
+| An AI coding agent | e.g. `claude --version` | Any agent that supports the [Agent Skills](https://agentskills.io) format works |
+
+### Step 1 - Install the GitLab CLI (`glab`)
+
+`glab-axi` drives `glab` under the hood, so `glab` has to be installed first.
+
+```sh
+# macOS
+brew install glab
+
+# other platforms: see https://gitlab.com/gitlab-org/cli#installation
+```
+
+**Check:** `glab --version` prints a version number.
+
+### Step 2 - Log in to your GitLab
+
+You need a personal access token:
+
+1. In GitLab, click your avatar (top left) -> **Preferences** -> **Access tokens** -> **Add new token**.
+2. Give it a name (for example `glab-cli`) and tick the scopes **`api`** and **`write_repository`**.
+3. Click **Create** and copy the token. You will not be able to see it again.
+
+Then log in, pointing `glab` at your host:
+
+```sh
+glab auth login --hostname gitlab.example.com
+```
+
+Choose **Token** when asked how to authenticate, paste the token, and accept the defaults for the remaining prompts.
+
+**Check:** `glab auth status` says you are logged in to your host.
+
+### Step 3 - Install glab-axi from this repository
+
+Clone the repository, build it, and link the `glab-axi` command onto your `PATH`:
+
+```sh
+git clone <this repository's clone URL> glab-axi
+cd glab-axi
+npm install
+npm run build
+npm link
+```
+
+`npm link` makes the global `glab-axi` command point at this clone, so updating later is just a `git pull` and a rebuild (see [Keeping it up to date](#keeping-it-up-to-date)).
+
+**Check:** run both of these from any directory.
+
+```sh
+glab-axi --version      # prints a version, e.g. 0.6.0
+glab-axi auth status    # shows your host with token: present and your username under account
+```
+
+### Step 4 - Teach your agent to use it
+
+Agents learn tools through *skills*: a `SKILL.md` file the agent loads on demand. Install the skill for every project on your machine, from inside the clone:
+
+```sh
+npx skills add . --skill glab-axi -g
+```
+
+- `-g` installs for all projects (`~/.claude/skills/` for Claude Code, and the equivalent directory for other agents). Drop it to install into the current project only.
+- `--skill glab-axi` picks just the tool skill. The repository also ships `glab-axi-release`, which is only for maintainers cutting a release.
+
+The skill is not a slash command. You do not type anything special: ask your agent for anything GitLab-related (file an issue, review MR 42, why did the pipeline fail) and it loads the skill by itself. It costs no tokens until it is needed.
+
+**Check:** `ls ~/.claude/skills/glab-axi/SKILL.md` exists (adjust the path for other agents). Restart your agent session so it sees the new skill.
+
+### Step 5 - Try it
+
+Open a terminal inside any repository whose `origin` remote is on your GitLab, then run the command with no arguments:
+
+```sh
+glab-axi
+```
+
+You get a dashboard of that project: open issues, open merge requests, and suggested next commands. Then try a few reads:
+
+```sh
+glab-axi issue list --state opened
+glab-axi mr list
+glab-axi ci status --branch main
+```
+
+Finally, start your agent in the same directory and ask it something like *"summarise the open merge requests in this project"*. It should run `glab-axi` for you.
+
+**Check:** the dashboard shows `project: <group>/<project>`, not `project: none`. If it shows `none`, see [Troubleshooting](#troubleshooting).
+
+### Optional - a project dashboard at the start of every session
+
+If you want the agent to open every session already knowing the current project's open issues and MRs, install the session hook:
+
+```sh
+glab-axi setup hooks
+```
+
+This adds an idempotent `SessionStart` hook for Claude Code, Codex, and OpenCode. Restart your agent afterwards. Re-running the command is safe and repairs the hook's path after a reinstall.
+
+## Keeping it up to date
+
+Because Step 3 used `npm link`, the `glab-axi` command always runs whatever is built in your clone. To update:
+
+```sh
+cd glab-axi
+git pull
+npm install
+npm run build
+```
+
+If the skill changed (the `skills/glab-axi/SKILL.md` file shows up in `git pull`'s output), re-run the Step 4 command to refresh the installed copy.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `glab-axi: command not found` after Step 3 | npm's global `bin` directory is not on your `PATH` | Run `npm prefix -g`, add `<that path>/bin` to your `PATH`, open a new terminal |
+| `glab-axi --version` works but `node --version` is below 20 | Node too old | Upgrade Node, then repeat Step 3 |
+| Error mentions the GitLab CLI is not installed | Step 1 skipped, or `glab` not on `PATH` | Repeat Step 1; `which glab` should print a path |
+| `code: AUTH_REQUIRED` or a 401 | Not logged in to that host, or the token expired | Repeat Step 2 for that host: `glab auth login --hostname gitlab.example.com` |
+| Dashboard shows `project: none` | You are not inside a git repository whose `origin` is on a GitLab host `glab` knows about | `cd` into such a repository, or name the project explicitly: `glab-axi issue list -R gitlab.example.com/group/project` |
+| A command answers about the wrong GitLab instance | The default host is not the one you meant | Add `--host gitlab.example.com` after the command, or set `GITLAB_HOST=gitlab.example.com` |
+| The agent does not use `glab-axi` | Skill not installed where the agent looks, or the session predates the install | Check the Step 4 path, then restart the agent session |
+| The agent's `npx -y glab-axi@X.Y.Z` call lacks a command that `glab-axi` has locally | Your local build is on a different version than the skill pins, so `npx` fetched the (older) npm release | Rebuild and re-link (Step 3) and re-install the skill (Step 4) so the two versions match; see [About the npm package](#about-the-npm-package) |
+| Epic commands return 403 or 404 | Epics need GitLab Premium | Nothing to fix on your side; the error says so |
+
+Every error `glab-axi` prints is structured and ends with a hint about what to do next. Read the `help:` lines before searching further.
+
+## Why glab-axi
 
 Agents drive CLIs by reading stdout. Raw `glab`/REST output is verbose JSON full of fields an agent will never use, mutations error on already-satisfied state, and failures leak stack traces. `glab-axi` fixes all of that:
 
@@ -18,85 +172,20 @@ Agents drive CLIs by reading stdout. Raw `glab`/REST output is verbose JSON full
 - **Structured errors on stdout** - actionable, and they never leak the underlying tool's name.
 - **Fails loud on a typo** - an unrecognized flag or subcommand exits 2 naming what was wrong and listing the valid set, rather than being dropped. A silently ignored `--stat closed` would hand back open issues at exit 0, and an agent cannot tell that from the filtered result it asked for.
 
-## Quick Start
+## About the npm package
 
-Install the glab-axi skill in the [Agent Skills](https://agentskills.io) format with [`npx skills`](https://github.com/vercel-labs/skills):
+The upstream project is published to npm as `glab-axi`, and the generated skill tells agents to run it as `npx -y glab-axi@X.Y.Z`, pinned to the version in `package.json`. Two things follow for users of this fork:
 
-```sh
-npx skills add karotkriss/glab-axi --skill glab-axi -g
-```
+- **The npm release is behind this fork.** Installing with `npm install -g glab-axi` or running an unpinned `npx -y glab-axi` gives you the upstream version without the fork's extra commands. Install from source as in [Step 3](#step-3---install-glab-axi-from-this-repository) instead.
+- **The skill still runs your local build.** When a global `glab-axi` exists whose version matches the pin exactly, `npx` runs that copy and never contacts the registry. That is why Step 3 and Step 4 must come from the same checkout: the linked command and the installed skill then carry the same version. If they drift apart, `npx` fetches the npm release instead, which is the last row of the [Troubleshooting](#troubleshooting) table.
 
-That is the entire setup - on a clean machine there is no npm install.
-The skill teaches your agent to invoke the CLI through a version-pinned `npx -y glab-axi@X.Y.Z`, so glab-axi comes along on demand and always runs the exact released version, regardless of what (or whether) anything is installed globally.
-Only the unpinned `npx -y glab-axi` form - used by [Zero setup](#zero-setup) and the bare `glab-axi` command - can be shadowed by a stale global install; see [Global npm install](#global-npm-install) for the one-line check.
-You still need the GitLab [`glab`](https://gitlab.com/gitlab-org/cli) CLI installed and authenticated (`glab auth login`), and Node.js 20 or newer.
-For a self-hosted instance, authenticate `glab` against that host and target it with `-R <host>/group/project` or `GITLAB_HOST` (see [Targeting a project](#targeting-a-project)).
-
-`-g` installs the skill for every project (`~/.claude/skills/`, and the equivalent directory for other agents); drop it to install into the current project only (`.claude/skills/`).
-`--skill glab-axi` picks just the CLI skill: this repo also ships `glab-axi-release`, which is for maintainers cutting a release, not for using the tool.
-
-The skill is not a user-facing slash command (`user-invocable: false`).
-Just ask for anything that touches GitLab - filing an issue, reviewing a merge request, chasing a failed pipeline, cutting a release - and the agent loads the skill on its own when it recognizes the task.
-It loads on demand rather than sitting in the context window, so it costs no per-session tokens, and it works in any agent that supports the skill format.
-
-## Other ways to install
-
-The skill is the recommended path, but it is not the only one.
-
-### Zero setup
-
-`glab-axi` is an AXI, so any capable agent can run the CLI directly with nothing installed at all.
-Just tell your agent:
-
-```
-Execute `npx -y glab-axi` to get GitLab tools.
-```
-
-### Global npm install
-
-A global install gives you the `glab-axi` command directly, which is handy for running it yourself:
+To see what each path would run:
 
 ```sh
-npm install -g glab-axi
-glab-axi issue list
+glab-axi --version                                   # your local build
+grep -o 'glab-axi@[0-9.]*' ~/.claude/skills/glab-axi/SKILL.md | head -1   # what the skill pins
+npm view glab-axi version                            # what npm has
 ```
-
-This does not affect the skill: its `npx -y glab-axi@X.Y.Z` invocations are pinned to the exact released version, so `npx` fetches that exact version regardless of what is installed globally.
-It does affect anything that invokes the bare, unpinned `npx -y glab-axi` - the [Zero setup](#zero-setup) flow above, and the version check below: when a matching command is already in your global bin, `npx` runs it and never asks the registry what the current version is.
-So the global copy is what an unpinned call runs, and it stays on whatever version you installed until you upgrade it yourself.
-Nothing announces this - the CLI keeps working and quietly answers with old behaviour.
-
-Compare what an unpinned `npx` call runs against what is published:
-
-```sh
-npx -y glab-axi --version   # what an unpinned npx call runs
-npm view glab-axi version   # what is published
-```
-
-If those differ, upgrade the global copy in place:
-
-```sh
-npm install -g glab-axi@latest
-```
-
-Or, if you only use the skill and no [session hook](#session-hook) needs the bare `glab-axi` command, drop the global copy so nothing shadows the unpinned form either:
-
-```sh
-npm uninstall -g glab-axi
-```
-
-### Session hook
-
-Want ambient GitLab context - the current project's open issues and merge requests - in every agent session, instead of loading on demand?
-With the CLI installed globally, opt into the hook:
-
-```sh
-glab-axi setup hooks
-```
-
-That installs an idempotent `SessionStart` hook for Claude Code, Codex, and OpenCode.
-Each session then opens with a compact dashboard of the current project, so the agent can act immediately with no invocation needed.
-Restart your agent session afterwards so the new hook takes effect; re-running the command repairs the hook's path after a reinstall.
 
 ## Usage
 
@@ -370,7 +459,7 @@ npm run format:check
 npm run skill:check            # fail if SKILL.md is stale
 ```
 
-The skill installed by the [Quick Start](#quick-start) is generated from the CLI's own help (`npm run skill:build`), and CI fails if it has drifted - commit the regenerated file.
+The skill installed in [Step 4](#step-4---teach-your-agent-to-use-it) is generated from the CLI's own help (`npm run skill:build`), and CI fails if it has drifted - commit the regenerated file.
 
 Architecture notes live in [`AGENTS.md`](./AGENTS.md). The short version: every shell-out goes through `src/gl.ts`, which targets GitLab via `glab api` (REST passthrough) - the host through `--hostname`, the project through its URL-encoded path. `GITLAB_HOST` is also set for compatibility, but it is not authoritative when the current directory has an authenticated remote on another host. `src/commands/mr.ts` is the reference template for the per-domain command files.
 
