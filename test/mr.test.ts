@@ -124,6 +124,26 @@ describe("mr list", () => {
     expect(out).toContain("0 matching merge requests");
   });
 
+  it("suggests the merged list when the default list is empty", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    const out = await mrCommand(["list"], ctx);
+    expect(out).toContain("mr list --state merged");
+  });
+
+  it("does not suggest the merged list after an empty --state all", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    const out = await mrCommand(["list", "--state", "all"], ctx);
+    expect(out).toContain("0 matching merge requests");
+    expect(out).not.toContain("mr list --state merged");
+  });
+
+  it("does not suggest the merged list an empty --state merged just ran", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    const out = await mrCommand(["list", "--state", "merged"], ctx);
+    expect(out).toContain("0 matching merge requests");
+    expect(out).not.toContain("mr list --state merged");
+  });
+
   it("falls back to default limit on non-numeric --limit", async () => {
     glApiMock.mockResolvedValueOnce([]);
     await mrCommand(["list", "--limit", "abc"], ctx);
@@ -177,6 +197,32 @@ describe("mr view", () => {
     glApiMock.mockResolvedValueOnce(mr({ state: "merged" }));
     const out = await mrCommand(["view", "42"], ctx);
     expect(out).toContain("state: merged");
+  });
+
+  it("suggests --full for a merged MR viewed without it", async () => {
+    glApiMock.mockResolvedValueOnce(mr({ state: "merged" }));
+    const out = await mrCommand(["view", "42"], ctx);
+    expect(out).toContain(
+      "mr view 42 --full -R gitlab.example.com/group/project` to see merge details",
+    );
+  });
+
+  it("--full on a merged MR does not suggest the --full view it already is", async () => {
+    glApiMock.mockResolvedValueOnce(mr({ state: "merged" }));
+    glApiMock.mockResolvedValueOnce([]);
+    const out = await mrCommand(["view", "42", "--full"], ctx);
+    expect(out).not.toContain("mr view 42 --full");
+    expect(out).not.toContain("help[");
+  });
+
+  it("--full on an open MR keeps only the approve and merge hints", async () => {
+    glApiMock.mockResolvedValueOnce(mr());
+    glApiMock.mockResolvedValueOnce([]);
+    const out = await mrCommand(["view", "42", "--full"], ctx);
+    expect(out).not.toContain("mr view 42 --full");
+    expect(out).toContain("help[2]:");
+    expect(out).toContain("mr approve 42");
+    expect(out).toContain("mr merge 42");
   });
 
   it("resolves an MR URL to its iid", async () => {

@@ -109,6 +109,26 @@ describe("issue list", () => {
     expect(out).toContain("0 matching issues");
   });
 
+  it("suggests the closed list when the default list is empty", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    const out = await issueCommand(["list"], ctx);
+    expect(out).toContain("issue list --state closed");
+  });
+
+  it("does not suggest the closed list after an empty --state all", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    const out = await issueCommand(["list", "--state", "all"], ctx);
+    expect(out).toContain("0 matching issues");
+    expect(out).not.toContain("issue list --state closed");
+  });
+
+  it("does not suggest the closed list an empty --state closed just ran", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    const out = await issueCommand(["list", "--state", "closed"], ctx);
+    expect(out).toContain("0 matching issues");
+    expect(out).not.toContain("issue list --state closed");
+  });
+
   it("falls back to default limit on non-numeric --limit", async () => {
     glApiMock.mockResolvedValueOnce([]);
     await issueCommand(["list", "--limit", "abc"], ctx);

@@ -13,6 +13,11 @@ export interface SuggestionCtx {
   /** Chars rendered, and the total available, for a truncated payload. */
   shown?: number;
   total?: number;
+  /**
+   * View flags the command already ran with. A hint must never suggest the
+   * exact run that produced it, so a line that only adds one is dropped.
+   */
+  ran?: { full?: boolean };
 }
 
 /**
@@ -34,6 +39,11 @@ export function repoFlag(c: SuggestionCtx): string {
   }
   if (r?.hostSource === "flag" && r.host) return ` --host ${r.host}`;
   return "";
+}
+
+/** `line` when `cond` holds, else nothing: spread into an entry's lines. */
+function when(cond: boolean, line: string): string[] {
+  return cond ? [line] : [];
 }
 
 interface Entry {
@@ -63,7 +73,11 @@ const table: Entry[] = [
       c.domain === "issue" && c.action === "list" && c.isEmpty === true,
     lines: (c) => [
       `Run \`glab-axi issue create --title "..." --body-file <path>${repoFlag(c)}\` to create an issue`,
-      `Run \`glab-axi issue list --state closed${repoFlag(c)}\` to see closed issues`,
+      // Not when closed issues were already in the empty result.
+      ...when(
+        c.state !== "closed" && c.state !== "all",
+        `Run \`glab-axi issue list --state closed${repoFlag(c)}\` to see closed issues`,
+      ),
     ],
   },
   {
@@ -130,14 +144,21 @@ const table: Entry[] = [
       c.domain === "mr" && c.action === "list" && c.isEmpty === true,
     lines: (c) => [
       `Run \`glab-axi mr create --title "..." --source-branch <b>${repoFlag(c)}\` to create a merge request`,
-      `Run \`glab-axi mr list --state merged${repoFlag(c)}\` to see merged MRs`,
+      // Not when merged MRs were already in the empty result.
+      ...when(
+        c.state !== "merged" && c.state !== "all",
+        `Run \`glab-axi mr list --state merged${repoFlag(c)}\` to see merged MRs`,
+      ),
     ],
   },
   {
     match: (c) =>
       c.domain === "mr" && c.action === "view" && c.state === "opened",
     lines: (c) => [
-      `Run \`glab-axi mr view ${c.id} --full${repoFlag(c)}\` for merge status and pipeline`,
+      ...when(
+        !c.ran?.full,
+        `Run \`glab-axi mr view ${c.id} --full${repoFlag(c)}\` for merge status and pipeline`,
+      ),
       `Run \`glab-axi mr approve ${c.id}${repoFlag(c)}\` to approve`,
       `Run \`glab-axi mr merge ${c.id}${repoFlag(c)}\` to merge`,
     ],
@@ -145,9 +166,11 @@ const table: Entry[] = [
   {
     match: (c) =>
       c.domain === "mr" && c.action === "view" && c.state === "merged",
-    lines: (c) => [
-      `Run \`glab-axi mr view ${c.id} --full${repoFlag(c)}\` to see merge details`,
-    ],
+    lines: (c) =>
+      when(
+        !c.ran?.full,
+        `Run \`glab-axi mr view ${c.id} --full${repoFlag(c)}\` to see merge details`,
+      ),
   },
   {
     match: (c) =>

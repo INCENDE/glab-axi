@@ -454,7 +454,13 @@ async function mrList(args: string[], ctx?: RepoContext): Promise<string> {
     return renderOutput([
       "merge_requests: 0 matching merge requests found",
       renderHelp(
-        getSuggestions({ domain: "mr", action: "list", isEmpty, repo: ctx }),
+        getSuggestions({
+          domain: "mr",
+          action: "list",
+          isEmpty,
+          state,
+          repo: ctx,
+        }),
       ),
     ]);
   }
@@ -519,6 +525,7 @@ async function mrView(args: string[], ctx?: RepoContext): Promise<string> {
         id: iid,
         state: mr.state,
         repo: target,
+        ran: { full },
       }),
     ),
   ]);

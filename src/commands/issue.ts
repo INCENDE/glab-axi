@@ -203,7 +203,13 @@ async function issueList(args: string[], ctx?: RepoContext): Promise<string> {
     return renderOutput([
       "issues: 0 matching issues found",
       renderHelp(
-        getSuggestions({ domain: "issue", action: "list", isEmpty, repo: ctx }),
+        getSuggestions({
+          domain: "issue",
+          action: "list",
+          isEmpty,
+          state,
+          repo: ctx,
+        }),
       ),
     ]);
   }
