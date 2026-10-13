@@ -1,4 +1,4 @@
-import { runJq } from "./gl.js";
+import { MAX_BUFFER_BYTES, runJq } from "./gl.js";
 import { AxiError } from "./errors.js";
 import { takeFlag, takeBoolFlag } from "./args.js";
 
@@ -35,6 +35,13 @@ export async function applyJq(rawJson: string, expr: string): Promise<string> {
     throw new AxiError(
       "jq is not installed - pass --json and pipe to your own jq instead",
       "CLI_NOT_INSTALLED",
+    );
+  }
+  if (jq.stderr === "MAXBUFFER") {
+    throw new AxiError(
+      `jq's output is larger than the ${MAX_BUFFER_BYTES / (1024 * 1024)} MB this tool reads, so it was discarded`,
+      "RESPONSE_TOO_LARGE",
+      ["Narrow the jq expression to the fields you need"],
     );
   }
   if (jq.exitCode !== 0) {

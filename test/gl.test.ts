@@ -86,6 +86,28 @@ describe("gl error mapping", () => {
     );
   });
 
+  // Regression: Node kills the child once its output passes maxBuffer, which
+  // surfaced as a bare "exit 1" with no hint that the response was too big.
+  it("maps an output past the buffer to RESPONSE_TOO_LARGE with what to do", async () => {
+    mockSpawnError("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+    const err = await glRaw("projects/1/jobs/2/trace").catch(
+      (e) => e as Error & { code: string; suggestions: string[] },
+    );
+    expect(err.code).toBe("RESPONSE_TOO_LARGE");
+    expect(err.message).toContain("larger than the 20 MB");
+    expect(err.suggestions.join("\n")).toContain("per_page and page");
+  });
+
+  it("maps an output past the buffer the same way for glApi and glApiResult", async () => {
+    mockSpawnError("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+    await expect(glApi("projects/1/jobs")).rejects.toThrow(
+      "larger than the 20 MB",
+    );
+    await expect(glApiResult("projects/1/jobs")).rejects.toThrow(
+      "larger than the 20 MB",
+    );
+  });
+
   it("never leaks the wrapped CLI's name in the E2BIG message", async () => {
     mockSpawnError("E2BIG");
     const err = await glApi("projects/1").catch((e) => e as Error);

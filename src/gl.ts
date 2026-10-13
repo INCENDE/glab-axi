@@ -6,6 +6,7 @@ import {
   AxiError,
   glNotInstalledError,
   mapGlError,
+  outputTooLargeError,
   scrubTool,
 } from "./errors.js";
 import type { RepoContext } from "./context.js";
@@ -58,7 +59,8 @@ export interface GlApiOptions {
   ctx?: RepoContext;
 }
 
-const MAX_BUFFER_BYTES = 20 * 1024 * 1024; // 20 MB
+/** The most output one child may print before Node kills it; see `execResult`. */
+export const MAX_BUFFER_BYTES = 20 * 1024 * 1024;
 
 /** URL-encode a project's full namespace path for use as a REST :id. */
 export function projectId(ctx?: RepoContext): string {
@@ -147,6 +149,41 @@ export function errorBody(result: ExecResult): string {
   return [result.stderr, result.stdout].filter(Boolean).join("\n");
 }
 
+/**
+ * Translate an `execFile` outcome into an `ExecResult`. A child that never ran,
+ * or whose output was cut off, resolves with a marker in `stderr` instead of
+ * its own, for `throwIfNotRun` to turn into an actionable error rather than an
+ * opaque "UNKNOWN" one:
+ * - `ENOENT`: the binary is not installed.
+ * - `E2BIG`: the argument list was too long to spawn (e.g. a large
+ *   --content/--value passed via `-f`).
+ * - `MAXBUFFER`: the output passed `MAX_BUFFER_BYTES`, so Node killed the
+ *   child and what it had printed is incomplete.
+ */
+function execResult(
+  error: Error | null,
+  stdout: string | undefined,
+  stderr: string | undefined,
+): ExecResult {
+  const code = (error as (Error & { code?: string | number }) | null)?.code;
+  if (code === "ENOENT") return { stdout: "", stderr: "ENOENT", exitCode: 127 };
+  if (code === "E2BIG") return { stdout: "", stderr: "E2BIG", exitCode: 127 };
+  if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+    return { stdout: "", stderr: "MAXBUFFER", exitCode: 1 };
+  }
+  const exitCode = error ? (typeof code === "number" ? code : 1) : 0;
+  return { stdout: stdout ?? "", stderr: stderr ?? "", exitCode };
+}
+
+/** Throw for a child that never ran or whose output was cut off; see `execResult`. */
+function throwIfNotRun(result: ExecResult): void {
+  if (result.stderr === "ENOENT") throw glNotInstalledError();
+  if (result.stderr === "E2BIG") throw argumentTooLargeError();
+  if (result.stderr === "MAXBUFFER") {
+    throw outputTooLargeError(MAX_BUFFER_BYTES);
+  }
+}
+
 function run(
   args: string[],
   ctx?: RepoContext,
@@ -157,31 +194,7 @@ function run(
       "glab",
       args,
       { maxBuffer: MAX_BUFFER_BYTES, env: envFor(ctx) },
-      (error, stdout, stderr) => {
-        const err = error as (Error & { code?: string | number }) | null;
-        if (err && err.code === "ENOENT") {
-          resolve({ stdout: "", stderr: "ENOENT", exitCode: 127 });
-          return;
-        }
-        // The process never spawned (argument list too long, e.g. a large
-        // --content/--value passed via `-f`), the same class of failure as
-        // ENOENT - map it the same way rather than letting an opaque E2BIG
-        // reach the caller as an "UNKNOWN" error.
-        if (err && err.code === "E2BIG") {
-          resolve({ stdout: "", stderr: "E2BIG", exitCode: 127 });
-          return;
-        }
-        const exitCode = err
-          ? typeof err.code === "number"
-            ? err.code
-            : 1
-          : 0;
-        resolve({
-          stdout: stdout ?? "",
-          stderr: stderr ?? "",
-          exitCode,
-        });
-      },
+      (error, stdout, stderr) => resolve(execResult(error, stdout, stderr)),
     );
     // Only write when a value was withheld from argv; a child that is not
     // expecting stdin must keep its inherited pipe untouched.
@@ -195,8 +208,7 @@ export async function glApi<T = Json>(
   opts: GlApiOptions = {},
 ): Promise<T> {
   const result = await runApi(path, opts);
-  if (result.stderr === "ENOENT") throw glNotInstalledError();
-  if (result.stderr === "E2BIG") throw argumentTooLargeError();
+  throwIfNotRun(result);
   if (result.exitCode !== 0)
     throw mapGlError(errorBody(result), result.exitCode);
   const out = result.stdout.trim();
@@ -241,8 +253,7 @@ export async function glApiList<T = Json>(
   opts: GlApiOptions = {},
 ): Promise<GlListResult<T>> {
   const result = await runApi(path, opts, ["-i"]);
-  if (result.stderr === "ENOENT") throw glNotInstalledError();
-  if (result.stderr === "E2BIG") throw argumentTooLargeError();
+  throwIfNotRun(result);
   if (result.exitCode !== 0)
     throw mapGlError(errorBody(result), result.exitCode);
 
@@ -278,8 +289,7 @@ export async function glRaw(
   opts: GlApiOptions = {},
 ): Promise<string> {
   const result = await runApi(path, opts);
-  if (result.stderr === "ENOENT") throw glNotInstalledError();
-  if (result.stderr === "E2BIG") throw argumentTooLargeError();
+  throwIfNotRun(result);
   if (result.exitCode !== 0)
     throw mapGlError(errorBody(result), result.exitCode);
   return result.stdout;
@@ -291,8 +301,7 @@ export async function glApiResult(
   opts: GlApiOptions = {},
 ): Promise<ExecResult> {
   const result = await runApi(path, opts);
-  if (result.stderr === "ENOENT") throw glNotInstalledError();
-  if (result.stderr === "E2BIG") throw argumentTooLargeError();
+  throwIfNotRun(result);
   return result;
 }
 
@@ -438,19 +447,7 @@ export function glCredential(
       "glab",
       ["auth", "git-credential", operation],
       { maxBuffer: MAX_BUFFER_BYTES },
-      (error, stdout, stderr) => {
-        const err = error as (Error & { code?: string | number }) | null;
-        if (err && err.code === "ENOENT") {
-          resolve({ stdout: "", stderr: "ENOENT", exitCode: 127 });
-          return;
-        }
-        const exitCode = err
-          ? typeof err.code === "number"
-            ? err.code
-            : 1
-          : 0;
-        resolve({ stdout: stdout ?? "", stderr: stderr ?? "", exitCode });
-      },
+      (error, stdout, stderr) => resolve(execResult(error, stdout, stderr)),
     );
     writeStdin(child, input);
   });
@@ -468,19 +465,7 @@ export function runJq(input: string, expr: string): Promise<ExecResult> {
       "jq",
       ["-r", expr],
       { maxBuffer: MAX_BUFFER_BYTES },
-      (error, stdout, stderr) => {
-        const err = error as (Error & { code?: string | number }) | null;
-        if (err && err.code === "ENOENT") {
-          resolve({ stdout: "", stderr: "ENOENT", exitCode: 127 });
-          return;
-        }
-        const exitCode = err
-          ? typeof err.code === "number"
-            ? err.code
-            : 1
-          : 0;
-        resolve({ stdout: stdout ?? "", stderr: stderr ?? "", exitCode });
-      },
+      (error, stdout, stderr) => resolve(execResult(error, stdout, stderr)),
     );
     writeStdin(child, input);
   });

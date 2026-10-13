@@ -127,3 +127,19 @@ export function argumentTooLargeError(): AxiError {
     ],
   );
 }
+
+/**
+ * The response passed the output buffer and the child was killed mid-write,
+ * so what it printed is incomplete and cannot be shown as the answer.
+ */
+export function outputTooLargeError(maxBytes: number): AxiError {
+  const mb = Math.round(maxBytes / (1024 * 1024));
+  return new AxiError(
+    `The response is larger than the ${mb} MB one request may return, so it was discarded`,
+    "RESPONSE_TOO_LARGE",
+    [
+      "Narrow the request: add filters, or fetch one page at a time with per_page and page instead of --paginate",
+      "A job trace or file this large cannot be read here: download it from the GitLab web UI, or with curl against the REST API and -o <file>",
+    ],
+  );
+}

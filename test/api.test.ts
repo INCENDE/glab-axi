@@ -15,6 +15,7 @@ vi.mock("../src/gl.js", () => {
     glRaw: vi.fn(),
     glApiResult: vi.fn(),
     runJq: vi.fn(),
+    MAX_BUFFER_BYTES: 20 * 1024 * 1024,
     projectId: (ctx?: { project: string }) =>
       ctx ? encodeURIComponent(ctx.project) : "{project}",
     requireProject: (ctx?: { project: string }) => {
@@ -326,6 +327,18 @@ describe("api --jq extraction", () => {
       apiCommand(["projects/{project}/x", "--jq"], ctx),
     ).rejects.toThrow("--jq flag requires an expression");
     expect(glApiResultMock).not.toHaveBeenCalled();
+  });
+
+  it("names jq output past the buffer instead of echoing a marker", async () => {
+    glApiResultMock.mockResolvedValueOnce(ok({ state: "opened" }));
+    runJqMock.mockResolvedValueOnce({
+      stdout: "",
+      stderr: "MAXBUFFER",
+      exitCode: 1,
+    });
+    await expect(
+      apiCommand(["projects/{project}/x", "--jq", ".[]"], ctx),
+    ).rejects.toThrow("jq's output is larger than the 20 MB");
   });
 
   it("surfaces a helpful error when the jq binary is missing", async () => {
