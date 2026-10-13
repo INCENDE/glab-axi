@@ -117,6 +117,7 @@ glab-axi issue links 12
 glab-axi mr view 42 --full
 glab-axi mr view 42 --reviews
 glab-axi mr diff 42
+glab-axi epic list --group my-org/platform
 glab-axi ci status --branch main
 glab-axi ci log 46450 --full
 ```
@@ -130,6 +131,7 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 | (none)    | Dashboard of the current project |
 | `issue`   | list / view / links / create / edit / close / reopen / comment (`list` takes `--since`/`--until`/`--tz` and `--group`, and pages past 100 rows) |
 | `mr`      | list / view / create / update / merge / approve / unapprove / checks / diff / comment (by IID; `view`, `merge`, `checks`, and `diff` also take a full MR URL). `checks` and `view --reviews` report whether a red pipeline actually blocks merge; `create --approvals-required <n>` sets the MR's approval rule at creation |
+| `epic`    | list / view (group-scoped; always takes `--group`; requires GitLab Premium) |
 | `ci`      | list / view / status / jobs / watch / log / lint / run / retry / cancel (pipelines; `watch` blocks until a pipeline finishes and exits non-zero if it did not succeed; `lint` validates a `.gitlab-ci.yml` and exits non-zero when invalid) |
 | `project` | view / list / create / delete (`delete` names its target and requires `--yes`) |
 | `repo`    | create-file / create-branch (writes the project's git contents) |
@@ -178,7 +180,9 @@ glab-axi search projects backend --host gitlab.example.com
 
 ### Group scope
 
-`--group <group[/subgroup]>`, placed after the command, scopes `issue list`, `mr list`, `project list`, and `search` to a whole group (subgroups included). It cannot be combined with `-R`: two scopes have no defined precedence, so the pair is a `VALIDATION_ERROR`. The host comes from `--host`, `GITLAB_HOST`, or the current directory's GitLab remote, in that order. A single-project command given only `--group` fails loud and names the `-R` it needs rather than picking a project.
+`--group <group[/subgroup]>`, placed after the command, scopes `issue list`, `mr list`, `project list`, `search`, and `epic` to a whole group (subgroups included). It cannot be combined with `-R`: two scopes have no defined precedence, so the pair is a `VALIDATION_ERROR`. The host comes from `--host`, `GITLAB_HOST`, or the current directory's GitLab remote, in that order. A single-project command given only `--group` fails loud and names the `-R` it needs rather than picking a project.
+
+`epic` is group-level only. `epic list --group <g> [--state opened|closed|all] [--label] [--search]` and `epic view <iid> --group <g> [--comments] [--issues] [--full]` address epics by their group-scoped IID. Epics are a GitLab Premium feature: a 403 or 404 on an epic path is reported with that hint rather than as an opaque failure.
 
 ### Projects and their repositories
 

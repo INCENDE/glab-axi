@@ -17,7 +17,7 @@ export interface SuggestionCtx {
    * View flags the command already ran with. A hint must never suggest the
    * exact run that produced it, so a line that only adds one is dropped.
    */
-  ran?: { full?: boolean };
+  ran?: { full?: boolean; issues?: boolean; comments?: boolean };
 }
 
 /**
@@ -60,7 +60,40 @@ const table: Entry[] = [
   {
     match: (c) => c.domain === "home",
     lines: () => [
-      "Run `glab-axi <command> <subcommand>` — commands: issue, mr, ci, project, repo, label, variable, secret, release, snippet, upload, runner, search, api, auth",
+      "Run `glab-axi <command> <subcommand>` — commands: issue, mr, epic, ci, project, repo, label, variable, secret, release, snippet, upload, runner, search, api, auth",
+    ],
+  },
+
+  // ---- epic ----
+  {
+    match: (c) => c.domain === "epic" && c.action === "list" && !c.isEmpty,
+    lines: (c) => [
+      `Run \`glab-axi epic view <iid> --issues${repoFlag(c)}\` to see an epic and the issues under it`,
+      `Run \`glab-axi issue list${repoFlag(c)} --since <date>\` for the group's recent issues`,
+    ],
+  },
+  {
+    match: (c) =>
+      c.domain === "epic" && c.action === "list" && c.isEmpty === true,
+    lines: (c) => [
+      ...when(
+        c.state !== "all",
+        `Run \`glab-axi epic list --state all${repoFlag(c)}\` to search epics in every state`,
+      ),
+      `Run \`glab-axi issue list${repoFlag(c)}\` to see the group's issues instead`,
+    ],
+  },
+  {
+    match: (c) => c.domain === "epic" && c.action === "view",
+    lines: (c) => [
+      ...when(
+        !c.ran?.issues,
+        `Run \`glab-axi epic view ${c.id} --issues${repoFlag(c)}\` to list the issues under it`,
+      ),
+      ...when(
+        !c.ran?.comments,
+        `Run \`glab-axi epic view ${c.id} --comments${repoFlag(c)}\` to read the discussion`,
+      ),
     ],
   },
 
