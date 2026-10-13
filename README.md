@@ -1,5 +1,24 @@
 # glab-axi
 
+![Bar chart: answering seven GitLab questions costs an agent 56,503 tokens with glab api, 22,016 with upstream glab-axi 0.7.0, and 2,312 with this fork](docs/token-comparison.svg)
+
+<details>
+<summary>The seven questions</summary>
+
+Each was answered three ways: raw `glab api`, upstream `glab-axi` 0.7.0 (falling back to its `api` command where it has no verb), and this fork. Tokens were counted with `@anthropic-ai/tokenizer`.
+
+| Question | glab api | upstream | this fork |
+|---|---:|---:|---:|
+| Which issues does this MR close? | 3,634 | 1,905 | 771 |
+| Which MRs are linked to this issue? | 5,028 | 3,549 | 423 |
+| Is this job waiting for a manual start? | 19,807 | 380 | 92 |
+| How does this project merge (squash, pipeline gate)? | 1,966 | 1,624 | 166 |
+| Is there already an issue about this? | 16,428 | 9,240 | 535 |
+| What is the latest version of this package? | 788 | 452 | 118 |
+| Which open MRs are waiting on my review? | 8,852 | 4,866 | 207 |
+
+</details>
+
 `glab-axi` lets an AI coding agent (Claude Code, Codex, OpenCode, and others) work with GitLab from the shell: list and file issues, review and merge merge requests, chase failed pipelines, read files and diffs without cloning, and summarise what a team shipped in a given week.
 
 It wraps the official GitLab CLI, [`glab`](https://gitlab.com/gitlab-org/cli), and turns its verbose output into a compact, agent-friendly form ([AXI](https://agentskills.io) style, [TOON](https://toonformat.dev/) output). It is the GitLab twin of [`gh-axi`](https://github.com/kunchenguid/gh-axi).
