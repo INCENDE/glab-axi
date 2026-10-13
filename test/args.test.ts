@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // Mock the gl executor so no real glab/network is touched. These tests assert
@@ -272,6 +275,37 @@ describe("what the guard must not break", () => {
     const { code } = await cli("api", "projects/1", "-f", "a=b");
     expect(code).toBe(0);
     expect(glApiResultMock.mock.calls[0][1].rawFields).toEqual(["a=b"]);
+  });
+
+  it("takes --description-file on mr create, GitLab's own name for the body", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "glab-axi-desc-"));
+    const file = join(dir, "mr.md");
+    writeFileSync(file, "From a file");
+    glApiMock.mockResolvedValueOnce({ iid: 7, title: "T", web_url: "u" });
+    const { code } = await cli(
+      "mr",
+      "create",
+      "--title",
+      "T",
+      "--source-branch",
+      "f",
+      "--target-branch",
+      "main",
+      "--description-file",
+      file,
+    ).finally(() => rmSync(dir, { recursive: true, force: true }));
+    expect(code).toBe(0);
+    expect(
+      JSON.parse(glApiMock.mock.calls[0][1].body.content).description,
+    ).toBe("From a file");
+  });
+
+  it("still rejects --description on mr merge, where the body is a commit message", async () => {
+    const { out, code } = await cli("mr", "merge", "7", "--description", "x");
+    expect(code).toBe(2);
+    expect(out).toContain(
+      "Unknown flag for `glab-axi mr merge`: --description",
+    );
   });
 
   it("still rejects an unknown `api` flag, before any call", async () => {

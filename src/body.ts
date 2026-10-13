@@ -113,6 +113,16 @@ function readBodyFile(
   }
 }
 
+/**
+ * The body flags of a command that writes an issue or MR description. GitLab
+ * and its own CLI call that field `description`, so agents type
+ * `--description-file` from habit; it is the same field, so it is the same flag.
+ */
+export const DESCRIPTION_FLAGS: TakeBodyOptions = {
+  inlineFlags: ["--body", "--description"],
+  fileFlags: ["--body-file", "--description-file"],
+};
+
 export function takeBody(
   args: string[],
   options: TakeBodyOptions = {},

@@ -321,6 +321,20 @@ describe("issue edit", () => {
       "No update flags",
     );
   });
+
+  it("takes --description as the body, GitLab's own name for it", async () => {
+    glApiMock.mockResolvedValueOnce(issue());
+    await issueCommand(["edit", "42", "--description", "New body"], ctx);
+    expect(glApiMock.mock.calls[0][1].rawFields).toContain(
+      "description=New body",
+    );
+  });
+
+  it("refuses --body and --description together", async () => {
+    await expect(
+      issueCommand(["edit", "42", "--body", "a", "--description", "b"], ctx),
+    ).rejects.toThrow("Use only one body source: --body, --description");
+  });
 });
 
 describe("issue close / reopen", () => {

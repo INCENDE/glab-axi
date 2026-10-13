@@ -16,7 +16,7 @@ import {
   type MachineFlags,
 } from "../machine.js";
 import { resolveMrPipeline, fetchJobs, renderSummary } from "./ci.js";
-import { takeBody, truncateBody } from "../body.js";
+import { DESCRIPTION_FLAGS, takeBody, truncateBody } from "../body.js";
 import { renderDiff } from "../diff.js";
 import { formatCountLine } from "../format.js";
 import { listUpTo } from "../paging.js";
@@ -325,9 +325,9 @@ flags{view}:
 flags{diff}:
   --full! (complete unified diff instead of the per-file summary); accepts an MR URL in place of the iid
 flags{create}:
-  --title <text> (required), --source-branch <b> (required), --target-branch <b> (default: project default), --body <text> or --body-file <path>, --assignee <user>, --reviewer <user>, --label <a,b>, --milestone <name>, --draft!, --remove-source-branch!, --squash!, --approvals-required <n> (replace the project's approval rules on this MR)
+  --title <text> (required), --source-branch <b> (required), --target-branch <b> (default: project default), --body <text> or --body-file <path> (aliases --description, --description-file), --assignee <user>, --reviewer <user>, --label <a,b>, --milestone <name>, --draft!, --remove-source-branch!, --squash!, --approvals-required <n> (replace the project's approval rules on this MR)
 flags{update,edit}:
-  --title, --body or --body-file, --label, --milestone <name>, --assignee <user>, --target-branch, --ready! (clear Draft), --draft! (mark Draft), --close!, --reopen!
+  --title, --body or --body-file (aliases --description, --description-file), --label, --milestone <name>, --assignee <user>, --target-branch, --ready! (clear Draft), --draft! (mark Draft), --close!, --reopen!
 flags{merge}:
   --method <merge|squash|rebase>, --merge!, --squash!, --rebase!, --auto! (merge when the pipeline succeeds), --remove-source-branch!/--delete-branch!, --body or --body-file (merge commit message); accepts an MR URL in place of the iid
 flags{approve,unapprove}:
@@ -520,7 +520,7 @@ async function mrCreate(args: string[], ctx?: RepoContext): Promise<string> {
     ]);
   const targetBranch =
     takeFlag(args, "--target-branch") ?? (await defaultBranch(ctx));
-  const body = takeBody(args);
+  const body = takeBody(args, DESCRIPTION_FLAGS);
   const assignee = takeFlag(args, "--assignee");
   const reviewer = takeFlag(args, "--reviewer");
   const label = takeFlag(args, "--label");
@@ -645,7 +645,7 @@ async function readApprovals(
 
 async function mrUpdate(args: string[], ctx?: RepoContext): Promise<string> {
   const title = takeFlag(args, "--title");
-  const body = takeBody(args);
+  const body = takeBody(args, DESCRIPTION_FLAGS);
   const label = takeFlag(args, "--label");
   const milestone = takeFlag(args, "--milestone");
   const assignee = takeFlag(args, "--assignee");

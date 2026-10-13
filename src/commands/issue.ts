@@ -9,7 +9,7 @@ import { listUpTo } from "../paging.js";
 import { parseOpenWindow } from "../dates.js";
 import { AxiError } from "../errors.js";
 import type { RepoContext } from "../context.js";
-import { takeBody, truncateBody } from "../body.js";
+import { DESCRIPTION_FLAGS, takeBody, truncateBody } from "../body.js";
 import { formatCountLine } from "../format.js";
 import { getSuggestions } from "../suggestions.js";
 import { refuseSubcommand } from "../refusals.js";
@@ -156,9 +156,9 @@ flags{view}:
 flags{links}:
   --limit <n> (default 30) - lists related/blocking/blocked-by issues with their relation, iid, title, state
 flags{create}:
-  --title <text> (required), --body <text> or --body-file <path>, --label <a,b>, --assignee <user>, --milestone <name>, --confidential!
+  --title <text> (required), --body <text> or --body-file <path> (aliases --description, --description-file), --label <a,b>, --assignee <user>, --milestone <name>, --confidential!
 flags{edit,update}:
-  --title, --body or --body-file, --label, --assignee <user>, --milestone <name>
+  --title, --body or --body-file (aliases --description, --description-file), --label, --assignee <user>, --milestone <name>
 flags{close}:
   (none)
 flags{reopen}:
@@ -311,7 +311,7 @@ async function issueCreate(args: string[], ctx?: RepoContext): Promise<string> {
     throw new AxiError("--title is required", "VALIDATION_ERROR", [
       'glab-axi issue create --title "..." [--body-file <path>]',
     ]);
-  const body = takeBody(args);
+  const body = takeBody(args, DESCRIPTION_FLAGS);
   const label = takeFlag(args, "--label");
   const assignee = takeFlag(args, "--assignee");
   const milestone = takeFlag(args, "--milestone");
@@ -352,7 +352,7 @@ async function issueCreate(args: string[], ctx?: RepoContext): Promise<string> {
 
 async function issueEdit(args: string[], ctx?: RepoContext): Promise<string> {
   const title = takeFlag(args, "--title");
-  const body = takeBody(args);
+  const body = takeBody(args, DESCRIPTION_FLAGS);
   const label = takeFlag(args, "--label");
   const milestone = takeFlag(args, "--milestone");
   const assignee = takeFlag(args, "--assignee");
