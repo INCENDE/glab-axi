@@ -129,7 +129,7 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 |-----------|--------------|
 | (none)    | Dashboard of the current project |
 | `issue`   | list / view / links / create / edit / close / reopen / comment |
-| `mr`      | list / view / create / update / merge / approve / unapprove / checks / diff / comment (by IID; `view`, `merge`, `checks`, and `diff` also take a full MR URL). `checks` and `view --reviews` report whether a red pipeline actually blocks merge |
+| `mr`      | list / view / create / update / merge / approve / unapprove / checks / diff / comment (by IID; `view`, `merge`, `checks`, and `diff` also take a full MR URL). `checks` and `view --reviews` report whether a red pipeline actually blocks merge; `create --approvals-required <n>` sets the MR's approval rule at creation |
 | `ci`      | list / view / status / jobs / watch / log / lint / run / retry / cancel (pipelines; `watch` blocks until a pipeline finishes and exits non-zero if it did not succeed; `lint` validates a `.gitlab-ci.yml` and exits non-zero when invalid) |
 | `project` | view / list / create / delete (`delete` names its target and requires `--yes`) |
 | `repo`    | create-file / create-branch (writes the project's git contents) |

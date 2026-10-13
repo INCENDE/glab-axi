@@ -228,9 +228,97 @@ describe("mr create", () => {
     glApiMock.mockResolvedValueOnce(mr({ iid: 7 })); // create
     await mrCommand(["create", "--title", "T", "--source-branch", "f"], ctx);
     const createCall = glApiMock.mock.calls[1];
-    expect(createCall[1].rawFields).toContain("target_branch=develop");
-    expect(createCall[1].rawFields).toContain("source_branch=f");
+    expect(createCall[1].body.contentType).toBe("application/json");
+    expect(JSON.parse(createCall[1].body.content)).toMatchObject({
+      target_branch: "develop",
+      source_branch: "f",
+    });
     expect(createCall[1].method).toBe("POST");
+  });
+
+  const created = (i: number) =>
+    JSON.parse(glApiMock.mock.calls[i][1].body.content);
+  const baseCreate = [
+    "create",
+    "--title",
+    "T",
+    "--source-branch",
+    "f",
+    "--target-branch",
+    "main",
+  ];
+
+  const approvalsRead = (body: Record<string, unknown>) =>
+    glApiResultMock.mockResolvedValueOnce({
+      stdout: JSON.stringify(body),
+      stderr: "",
+      exitCode: 0,
+    });
+
+  it("sends --approvals-required as an approval rule in the create request, and reads it back", async () => {
+    glApiMock.mockResolvedValueOnce(mr({ iid: 7 })); // create
+    approvalsRead({ approvals_required: 0, approvals_left: 0 });
+    const out = await mrCommand(
+      [...baseCreate, "--approvals-required", "0", "--remove-source-branch"],
+      ctx,
+    );
+    expect(created(0)).toMatchObject({
+      approval_rules_attributes: [{ approvals_required: 0 }],
+      remove_source_branch: true,
+    });
+    expect(glApiResultMock.mock.calls[0][0]).toBe(
+      `projects/${PID}/merge_requests/7/approvals`,
+    );
+    expect(out).toContain("approvals_required: 0");
+    expect(out).toContain("approvals_left: 0");
+    expect(out).not.toContain("not the 0 asked for");
+  });
+
+  it("says so when GitLab keeps a different approval count", async () => {
+    glApiMock.mockResolvedValueOnce(mr({ iid: 7 }));
+    approvalsRead({ approvals_required: 1, approvals_left: 1 });
+    const out = await mrCommand(
+      [...baseCreate, "--approvals-required", "0"],
+      ctx,
+    );
+    expect(out).toContain("approvals_left: 1");
+    expect(out).toContain("approvals_required is 1, not the 0 asked for");
+    expect(out).toContain("glab-axi mr view 7 --reviews");
+  });
+
+  it("still reports the created MR when the approvals cannot be read back", async () => {
+    glApiMock.mockResolvedValueOnce(mr({ iid: 7 }));
+    glApiResultMock.mockResolvedValueOnce({
+      stdout: "",
+      stderr: "HTTP 403",
+      exitCode: 1,
+    });
+    const out = await mrCommand(
+      [...baseCreate, "--approvals-required", "0"],
+      ctx,
+    );
+    expect(out).toContain("iid: 7");
+    expect(out).toContain(
+      "approvals_required: unavailable - could not read the merge request's approvals",
+    );
+    expect(out).toContain("glab-axi mr view 7 --reviews");
+  });
+
+  it("rejects a negative, fractional or empty --approvals-required before any call", async () => {
+    for (const bad of ["-1", "1.5", "none", "", " 1", "0x1"]) {
+      await expect(
+        mrCommand([...baseCreate, `--approvals-required=${bad}`], ctx),
+      ).rejects.toThrow("--approvals-required must be a whole number");
+    }
+    expect(glApiMock).not.toHaveBeenCalled();
+  });
+
+  it("does not read approvals back when none were asked for", async () => {
+    glApiMock.mockResolvedValueOnce(mr({ iid: 7 }));
+    await mrCommand(baseCreate, ctx);
+    expect(glApiMock).toHaveBeenCalledTimes(1);
+    expect(glApiResultMock).not.toHaveBeenCalled();
+    expect(created(0)).not.toHaveProperty("approval_rules_attributes");
   });
 
   it("prefixes Draft: when --draft is set", async () => {
@@ -249,7 +337,7 @@ describe("mr create", () => {
       ctx,
     );
     const createCall = glApiMock.mock.calls[0];
-    expect(createCall[1].rawFields).toContain("title=Draft: T");
+    expect(JSON.parse(createCall[1].body.content).title).toBe("Draft: T");
   });
 });
 

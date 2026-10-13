@@ -367,7 +367,7 @@ flags{view}:
 flags{diff}:
   --full! (complete unified diff instead of the per-file summary); accepts an MR URL in place of the iid
 flags{create}:
-  --title <text> (required), --source-branch <b> (required), --target-branch <b> (default: project default), --body <text> or --body-file <path>, --assignee <user>, --reviewer <user>, --label <a,b>, --milestone <name>, --draft!, --remove-source-branch!, --squash!
+  --title <text> (required), --source-branch <b> (required), --target-branch <b> (default: project default), --body <text> or --body-file <path>, --assignee <user>, --reviewer <user>, --label <a,b>, --milestone <name>, --draft!, --remove-source-branch!, --squash!, --approvals-required <n> (replace the project's approval rules on this MR)
 flags{update,edit}:
   --title, --body or --body-file, --label, --milestone <name>, --assignee <user>, --target-branch, --ready! (clear Draft), --draft! (mark Draft), --close!, --reopen!
 flags{merge}:
@@ -391,6 +391,7 @@ examples:
   glab-axi mr diff 42 --full
   glab-axi mr checks 42
   glab-axi mr create --title "Add X" --source-branch feat --target-branch main
+  glab-axi mr create --title "Add X" --source-branch feat --approvals-required 0 --remove-source-branch
   glab-axi mr merge 42 --squash --remove-source-branch
   glab-axi mr merge 42 --auto --squash
   glab-axi mr update 42 --ready`;
@@ -539,45 +540,119 @@ async function mrCreate(args: string[], ctx?: RepoContext): Promise<string> {
   const draft = takeBoolFlag(args, "--draft");
   const removeSource = takeBoolFlag(args, "--remove-source-branch");
   const squash = takeBoolFlag(args, "--squash");
+  const approvalsRaw = takeFlag(args, "--approvals-required");
+  // Digits only: `Number` reads "" as 0, so `--approvals-required=` would
+  // quietly drop the MR's approval requirement.
+  if (approvalsRaw !== undefined && !/^\d+$/.test(approvalsRaw)) {
+    throw new AxiError(
+      `--approvals-required must be a whole number of 0 or more, got: ${approvalsRaw || "(empty)"}`,
+      "VALIDATION_ERROR",
+    );
+  }
+  const approvalsRequired =
+    approvalsRaw === undefined ? undefined : Number(approvalsRaw);
 
   if (draft && !DRAFT_PREFIX.test(title)) title = `Draft: ${title}`;
 
-  const rawFields = [
-    `source_branch=${sourceBranch}`,
-    `target_branch=${targetBranch}`,
-    `title=${title}`,
-  ];
-  if (body !== undefined) rawFields.push(`description=${body}`);
-  if (label) rawFields.push(`labels=${label}`);
-  const fields: string[] = [];
-  if (assignee)
-    fields.push(`assignee_id=${await resolveUserId(assignee, ctx)}`);
-  if (reviewer)
-    fields.push(`reviewer_ids=${await resolveUserId(reviewer, ctx)}`);
+  // A JSON body, not form fields: the approval override is a nested array,
+  // which `-f`/`-F` cannot express.
+  const payload: Record<string, unknown> = {
+    source_branch: sourceBranch,
+    target_branch: targetBranch,
+    title,
+  };
+  if (body !== undefined) payload.description = body;
+  if (label) payload.labels = label;
+  if (assignee) payload.assignee_id = await resolveUserId(assignee, ctx);
+  if (reviewer) payload.reviewer_ids = [await resolveUserId(reviewer, ctx)];
   if (milestone)
-    fields.push(`milestone_id=${await resolveMilestoneId(milestone, ctx)}`);
-  if (removeSource) fields.push("remove_source_branch=true");
-  if (squash) fields.push("squash=true");
+    payload.milestone_id = await resolveMilestoneId(milestone, ctx);
+  if (removeSource) payload.remove_source_branch = true;
+  if (squash) payload.squash = true;
+  // Any list here replaces the project's approval rules on this MR, at
+  // creation; a rule with no name is GitLab's "All Members" rule. Whether the
+  // project lets an MR override its rules is read back below, not assumed.
+  if (approvalsRequired !== undefined) {
+    payload.approval_rules_attributes = [
+      { approvals_required: approvalsRequired },
+    ];
+  }
 
   const mr = await glApi<Json>(
     `projects/${requireProject(ctx)}/merge_requests`,
     {
       method: "POST",
-      rawFields,
-      fields,
+      body: {
+        content: JSON.stringify(payload),
+        contentType: "application/json",
+      },
       ctx,
     },
   );
+  const created = { iid: mr.iid, title: mr.title, url: mr.web_url };
+  const createdFields = [field("iid"), field("title"), field("url")];
+  const suggestions = getSuggestions({
+    domain: "mr",
+    action: "create",
+    id: mr.iid,
+    repo: ctx,
+  });
+  if (approvalsRequired === undefined) {
+    return renderOutput([
+      renderDetail("created", created, createdFields),
+      renderHelp(suggestions),
+    ]);
+  }
+
+  // Read back what GitLab applied rather than echo the request. No-throw: the
+  // MR exists by now, and an error here would read as a failed create that a
+  // retry duplicates.
+  const approvals = await readApprovals(mr.iid, ctx);
+  const count = (value: unknown) =>
+    typeof value === "number"
+      ? value
+      : approvals === undefined
+        ? "unavailable - could not read the merge request's approvals"
+        : "not reported";
+  const required = approvals?.approvals_required;
+  const reviews = `Run \`glab-axi mr view ${mr.iid} --reviews${repoFlag({ domain: "mr", action: "create", repo: ctx })}\``;
+  let help: string[];
+  if (typeof required !== "number") {
+    help = [`${reviews} to check the approvals it needs`];
+  } else if (required === approvalsRequired) {
+    help = suggestions;
+  } else {
+    help = [
+      `approvals_required is ${required}, not the ${approvalsRequired} asked for: the project may prevent overriding its approval rules in a merge request, or the instance may not support approval rules`,
+      `${reviews} to see who still needs to approve`,
+    ];
+  }
   return renderOutput([
-    renderDetail("created", { iid: mr.iid, title: mr.title, url: mr.web_url }, [
-      field("iid"),
-      field("title"),
-      field("url"),
-    ]),
-    renderHelp(
-      getSuggestions({ domain: "mr", action: "create", id: mr.iid, repo: ctx }),
+    renderDetail(
+      "created",
+      {
+        ...created,
+        approvals_required: count(required),
+        approvals_left: count(approvals?.approvals_left),
+      },
+      [...createdFields, field("approvals_required"), field("approvals_left")],
     ),
+    renderHelp(help),
   ]);
+}
+
+/** A merge request's approval state, or undefined when it could not be read. */
+async function readApprovals(
+  iid: number,
+  ctx?: RepoContext,
+): Promise<Json | undefined> {
+  const res = await glApiResult(mrPath(ctx, iid, "/approvals"), { ctx });
+  if (res.exitCode !== 0) return undefined;
+  try {
+    return JSON.parse(res.stdout);
+  } catch {
+    return undefined;
+  }
 }
 
 async function mrUpdate(args: string[], ctx?: RepoContext): Promise<string> {
