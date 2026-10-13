@@ -329,8 +329,13 @@ export function glConfigGet(key: string, host?: string): string {
  * unverified-state rule exists to prevent - they are opposite facts.
  */
 export function glConfigGetResult(key: string, host?: string): string | null {
+  // The long flag, deliberately. glab >= 1.99 reads `-h` on `config get` as
+  // `--help`, prints the usage text to stdout, and exits 0. Passing `-h` then
+  // makes every host "known": the help text is a non-empty "value", a
+  // github.com remote resolves to a confident GitLab project, and each command
+  // downstream dies with glab's bare `ERROR` instead of "no project".
   const args = host
-    ? ["config", "get", "-h", host, key]
+    ? ["config", "get", "--host", host, key]
     : ["config", "get", key];
   try {
     return execFileSync("glab", args, {
