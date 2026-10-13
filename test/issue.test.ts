@@ -396,3 +396,20 @@ describe("issue list total count (AXI clause 4)", () => {
     expect(out).not.toContain("of 2 total");
   });
 });
+
+describe("issue list paging", () => {
+  it("--limit past 100 walks pages and reports the server total", async () => {
+    const page = (from: number) =>
+      Array.from({ length: 100 }, (_, i) => issue({ iid: from + i }));
+    const listMock = glApiList as unknown as ReturnType<typeof vi.fn>;
+    listMock.mockClear();
+    listMock
+      .mockResolvedValueOnce({ data: page(1), total: 229 })
+      .mockResolvedValueOnce({ data: page(101), total: 229 });
+    const out = await issueCommand(["list", "--limit", "200"], ctx);
+    expect(String(listMock.mock.calls[0][0])).toContain("per_page=100");
+    expect(String(listMock.mock.calls[1][0])).toContain("page=2");
+    expect(out).toContain("count: 200 of 229 total");
+    expect(out).toContain("issues[200]");
+  });
+});

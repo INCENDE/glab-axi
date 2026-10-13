@@ -1,4 +1,5 @@
 import { glApi, glApiList, requireProject, type Json } from "../gl.js";
+import { listUpTo } from "../paging.js";
 import { AxiError } from "../errors.js";
 import type { RepoContext } from "../context.js";
 import { takeBody, truncateBody } from "../body.js";
@@ -159,6 +160,7 @@ flags{comment}:
   --body <text> or --body-file <path> (required)
 notes:
   @me in a user flag names the authenticated user.
+  --limit above 100 pages transparently; GitLab caps a single page at 100.
 examples:
   glab-axi issue list --state opened --label bug
   glab-axi issue view 42 --comments
@@ -190,8 +192,10 @@ async function issueList(args: string[], ctx?: RepoContext): Promise<string> {
   params.set("per_page", String(limit));
   params.set("order_by", "updated_at");
 
-  const { data: items, total: totalCount } = await glApiList<Json>(
-    `projects/${requireProject(ctx)}/issues?${params.toString()}`,
+  const { data: items, total: totalCount } = await listUpTo<Json>(
+    `projects/${requireProject(ctx)}/issues`,
+    params,
+    limit,
     { ctx },
   );
   const isEmpty = items.length === 0;

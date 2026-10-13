@@ -44,6 +44,7 @@ vi.mock("../src/sleep.js", () => ({
 
 import { ciCommand } from "../src/commands/ci.js";
 import { glApi, glRaw, glApiResult } from "../src/gl.js";
+import { LIST_ALL_MAX_ROWS } from "../src/paging.js";
 import type { RepoContext } from "../src/context.js";
 
 const glApiMock = glApi as unknown as ReturnType<typeof vi.fn>;
@@ -326,7 +327,7 @@ describe("ci view", () => {
     const out = await ciCommand(["view", "12345"], ctx);
     expect(glApiMock.mock.calls[0][0]).toBe(`projects/${PID}/pipelines/12345`);
     expect(glApiMock.mock.calls[1][0]).toBe(
-      `projects/${PID}/pipelines/12345/jobs`,
+      `projects/${PID}/pipelines/12345/jobs?per_page=100`,
     );
     expect(out).toContain("pipeline");
     expect(out).toContain("jobs[2]");
@@ -351,7 +352,7 @@ describe("ci status", () => {
       `projects/${PID}/merge_requests/42`,
     );
     expect(glApiMock.mock.calls[1][0]).toBe(
-      `projects/${PID}/pipelines/999/jobs`,
+      `projects/${PID}/pipelines/999/jobs?per_page=100`,
     );
     expect(out).toContain("verdict: running");
   });
@@ -365,7 +366,7 @@ describe("ci status", () => {
       `projects/${PID}/merge_requests/42/pipelines`,
     );
     expect(glApiMock.mock.calls[2][0]).toBe(
-      `projects/${PID}/pipelines/555/jobs`,
+      `projects/${PID}/pipelines/555/jobs?per_page=100`,
     );
     expect(out).toContain("verdict: passing");
   });
@@ -378,7 +379,7 @@ describe("ci status", () => {
     expect(path).toContain("ref=feature-1");
     expect(path).toContain("per_page=1");
     expect(glApiMock.mock.calls[1][0]).toBe(
-      `projects/${PID}/pipelines/777/jobs`,
+      `projects/${PID}/pipelines/777/jobs?per_page=100`,
     );
   });
 
@@ -406,7 +407,7 @@ describe("ci watch", () => {
     expect(glApiMock.mock.calls.length).toBe(4);
     expect(glApiMock.mock.calls[0][0]).toBe(`projects/${PID}/pipelines/12345`);
     expect(glApiMock.mock.calls[3][0]).toBe(
-      `projects/${PID}/pipelines/12345/jobs`,
+      `projects/${PID}/pipelines/12345/jobs?per_page=100`,
     );
     expect(out).toContain("status: success");
     expect(out).toContain("verdict: passing");
@@ -450,10 +451,56 @@ describe("ci jobs", () => {
     glApiMock.mockResolvedValueOnce([job(), job({ id: 2 })]);
     const out = await ciCommand(["jobs", "12345"], ctx);
     expect(glApiMock.mock.calls[0][0]).toBe(
-      `projects/${PID}/pipelines/12345/jobs`,
+      `projects/${PID}/pipelines/12345/jobs?per_page=100`,
     );
     expect(out).toContain("jobs[2]");
     expect(out).toContain("checks:");
+  });
+
+  // Regression: the jobs endpoint pages at 20 by default, so a 20-row answer
+  // read as the whole pipeline and every later job (and its verdict) vanished.
+  it("walks every page so jobs past the first 20 are listed and counted", async () => {
+    const many = Array.from({ length: 137 }, (_, i) =>
+      job({ id: i + 1, name: `job-${i + 1}` }),
+    );
+    many[136] = job({ id: 137, name: "job-137", status: "failed" });
+    glApiMock.mockResolvedValueOnce(many.slice(0, 100));
+    glApiMock.mockResolvedValueOnce(many.slice(100));
+    const out = await ciCommand(["jobs", "12345"], ctx);
+    expect(glApiMock.mock.calls.map((c) => c[0])).toEqual([
+      `projects/${PID}/pipelines/12345/jobs?per_page=100`,
+      `projects/${PID}/pipelines/12345/jobs?per_page=100&page=2`,
+    ]);
+    expect(out).toContain("jobs[137]");
+    expect(out).toContain("job-137");
+    expect(out).toContain("checks: 136 passed, 1 failed");
+    expect(out).toContain("verdict: failing");
+  });
+
+  // The walk must stop at the cap rather than fetch every page and drop the
+  // rest: a pipeline's whole jobs body could pass the output buffer first.
+  it("stops the walk at the row cap and says the counts are floors", async () => {
+    const page = Array.from({ length: 100 }, (_, i) => job({ id: i + 1 }));
+    glApiMock.mockResolvedValue(page);
+    const out = await ciCommand(["jobs", "12345"], ctx);
+    expect(glApiMock).toHaveBeenCalledTimes(LIST_ALL_MAX_ROWS / 100 + 1);
+    expect(out).toContain(`jobs[${LIST_ALL_MAX_ROWS}]`);
+    expect(out).toContain(
+      `truncated: jobs (hit the ${LIST_ALL_MAX_ROWS}-row cap; counts above are floors)`,
+    );
+  });
+
+  it("ci view lists every job through the same page walk", async () => {
+    glApiMock.mockResolvedValueOnce(pipeline());
+    glApiMock.mockResolvedValueOnce(
+      Array.from({ length: 45 }, (_, i) => job({ id: i + 1 })),
+    );
+    const out = await ciCommand(["view", "12345"], ctx);
+    expect(glApiMock.mock.calls[1][0]).toBe(
+      `projects/${PID}/pipelines/12345/jobs?per_page=100`,
+    );
+    expect(out).toContain("jobs[45]");
+    expect(out).not.toContain("truncated");
   });
 });
 

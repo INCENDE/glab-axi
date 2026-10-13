@@ -1,6 +1,5 @@
 import {
   glApi,
-  glApiList,
   glApiResult,
   projectId,
   requireProject,
@@ -18,6 +17,7 @@ import {
 import { resolveMrPipeline, fetchJobs, renderSummary } from "./ci.js";
 import { takeBody, truncateBody } from "../body.js";
 import { formatCountLine } from "../format.js";
+import { listUpTo } from "../paging.js";
 import { getSuggestions, repoFlag } from "../suggestions.js";
 import { refuseSubcommand } from "../refusals.js";
 import { takeFlag, takeBoolFlag, takeNumber, parseLimit } from "../args.js";
@@ -437,14 +437,18 @@ async function mrList(args: string[], ctx?: RepoContext): Promise<string> {
   params.set("per_page", String(limit));
   params.set("order_by", "updated_at");
 
-  const path = `projects/${requireProject(ctx)}/merge_requests?${params.toString()}`;
+  const base = `projects/${requireProject(ctx)}/merge_requests`;
   if (machine.jqExpr !== undefined || machine.raw) {
-    return machineOutput(path, ctx, machine);
+    // Raw output is one request: the caller gets GitLab's page, not our walk.
+    return machineOutput(`${base}?${params.toString()}`, ctx, machine);
   }
 
-  const { data: items, total: totalCount } = await glApiList<Json>(path, {
-    ctx,
-  });
+  const { data: items, total: totalCount } = await listUpTo<Json>(
+    base,
+    params,
+    limit,
+    { ctx },
+  );
   const isEmpty = items.length === 0;
   const countLine = formatCountLine({ count: items.length, limit, totalCount });
   const schema =

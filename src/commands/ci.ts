@@ -17,6 +17,7 @@ import {
   requireProject,
   type Json,
 } from "../gl.js";
+import { listAll, LIST_ALL_MAX_ROWS } from "../paging.js";
 import { AxiError, scrubTool } from "../errors.js";
 import type { RepoContext } from "../context.js";
 import { formatCountLine } from "../format.js";
@@ -260,9 +261,12 @@ async function renderStuck(jobs: Json[], ctx?: RepoContext): Promise<string> {
  * still running, and pollers already branch on that field. The new state is
  * additive - a poller learns "escalate instead of waiting" from the presence of
  * a `stuck` section, without any existing field changing shape or meaning.
+ *
+ * A job list cut short by the row cap says so here, since every count above it
+ * is then a floor and the verdict may be missing the job that decides it.
  */
 export async function renderSummary(
-  jobs: Json[],
+  { jobs, truncated }: PipelineJobs,
   ctx?: RepoContext,
 ): Promise<string> {
   const s = summarizeJobs(jobs);
@@ -271,6 +275,9 @@ export async function renderSummary(
   return renderOutput([
     checks,
     `verdict: ${s.verdict}`,
+    truncated
+      ? `truncated: jobs (hit the ${LIST_ALL_MAX_ROWS}-row cap; counts above are floors)`
+      : undefined,
     await renderStuck(jobs, ctx),
   ]);
 }
@@ -332,6 +339,7 @@ notes:
   run triggers a new pipeline from the project's .gitlab-ci.yml on --ref. GitLab has no workflow entity to select or dispatch (the ref determines what runs), so there is no workflow list/enable/disable here.
   cancel is a no-op (already: true) on a pipeline that already finished.
   status, view and jobs (and mr checks) add a stuck section listing any pending job no active runner can take, with the reason (e.g. no runner carries its tags). Such a job is blocked and will never start on its own, so a poller should escalate rather than keep waiting. verdict stays running, since the pipeline has not finished.
+  jobs, view, status and watch list every job of the pipeline, walking all pages up to ${LIST_ALL_MAX_ROWS} jobs; past that the walk stops and says truncated: jobs, since the counts are then floors and the verdict may miss a job.
   log strips ANSI escapes before measuring; a truncated log also spills the full trace to a local temp file (full_log) to grep instead of paying for --full.
 examples:
   glab-axi ci list --ref main --status failed
@@ -392,26 +400,39 @@ async function ciView(args: string[], ctx?: RepoContext): Promise<string> {
   const pid = takeNumber(args, "pipeline");
   const base = `projects/${requireProject(ctx)}/pipelines/${pid}`;
   const pipeline = await glApi<Json>(base, { ctx });
-  const jobs = await glApi<Json[]>(`${base}/jobs`, { ctx });
+  const jobs = await fetchJobs(pid, ctx);
 
   return renderOutput([
     renderDetail("pipeline", pipeline, pipelineDetailSchema),
     await renderSummary(jobs, ctx),
-    renderJobs(jobs),
+    renderJobs(jobs.jobs),
     renderHelp(
       getSuggestions({ domain: "ci", action: "view", id: pid, repo: ctx }),
     ),
   ]);
 }
 
+export interface PipelineJobs {
+  jobs: Json[];
+  /** True when the pipeline has more jobs than the row cap: `jobs` is a floor. */
+  truncated: boolean;
+}
+
+/**
+ * Every job of a pipeline, walking all pages up to the row cap. The endpoint
+ * pages at 20 by default, and a single page reads as the whole pipeline: the
+ * verdict and the job list then silently omit whatever sorted past it.
+ */
 export async function fetchJobs(
   pid: number,
   ctx?: RepoContext,
-): Promise<Json[]> {
-  return glApi<Json[]>(
+): Promise<PipelineJobs> {
+  const { data, truncated } = await listAll<Json>(
     `projects/${requireProject(ctx)}/pipelines/${pid}/jobs`,
+    new URLSearchParams(),
     { ctx },
   );
+  return { jobs: data, truncated };
 }
 
 /**
@@ -480,7 +501,7 @@ async function ciStatus(args: string[], ctx?: RepoContext): Promise<string> {
   return renderOutput([
     renderDetail("pipeline", pipeline, pipelineDetailSchema),
     await renderSummary(jobs, ctx),
-    renderJobs(jobs),
+    renderJobs(jobs.jobs),
     renderHelp(
       getSuggestions({
         domain: "ci",
@@ -547,7 +568,7 @@ async function ciWatch(args: string[], ctx?: RepoContext): Promise<string> {
   return renderOutput([
     renderDetail("pipeline", terminal, pipelineDetailSchema),
     await renderSummary(jobs, ctx),
-    renderJobs(jobs),
+    renderJobs(jobs.jobs),
     renderHelp(
       getSuggestions({
         domain: "ci",
@@ -564,7 +585,7 @@ async function ciJobs(args: string[], ctx?: RepoContext): Promise<string> {
   const jobs = await fetchJobs(pid, ctx);
   return renderOutput([
     await renderSummary(jobs, ctx),
-    renderJobs(jobs),
+    renderJobs(jobs.jobs),
     renderHelp(
       getSuggestions({ domain: "ci", action: "jobs", id: pid, repo: ctx }),
     ),
