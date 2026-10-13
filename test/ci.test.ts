@@ -850,6 +850,37 @@ describe("ci lint", () => {
   });
 });
 
+describe("ci list --sha", () => {
+  it("narrows the pipelines to one commit", async () => {
+    glApiMock.mockResolvedValueOnce([pipeline()]);
+    await ciCommand(["list", "--sha", "abcdef0123"], ctx);
+    expect(glApiMock.mock.calls[0][0]).toContain("sha=abcdef0123");
+  });
+});
+
+describe("ci jobs --name", () => {
+  it("lists and counts only the jobs with that name", async () => {
+    glApiMock.mockResolvedValueOnce([
+      job({ id: 1, name: "build" }),
+      job({ id: 2, name: "deploy", status: "manual" }),
+    ]);
+    const out = await ciCommand(["jobs", "12345", "--name", "deploy"], ctx);
+    expect(out).not.toContain("verdict:");
+    expect(out).toContain("jobs[1]");
+    expect(out).toContain("2,deploy,manual");
+    expect(out).not.toContain("1,build");
+  });
+
+  it("says plainly when no job has that name", async () => {
+    glApiMock.mockResolvedValueOnce([job({ name: "build" })]);
+    const out = await ciCommand(["jobs", "12345", "--name", "deploy"], ctx);
+    expect(out).toContain("jobs: no job named deploy in pipeline 12345");
+    expect(out).toContain(
+      "glab-axi ci jobs 12345 -R gitlab.example.com/group/project",
+    );
+  });
+});
+
 describe("ci job", () => {
   it("renders one job with its pipeline and timing", async () => {
     glApiMock.mockResolvedValueOnce(

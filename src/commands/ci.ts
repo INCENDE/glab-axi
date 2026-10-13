@@ -360,7 +360,9 @@ export const CI_HELP = `usage: glab-axi ci <subcommand> [flags]
 subcommands[12]:
   list, view <id>, status, jobs <pipeline-id>, job <job-id>, play <job-id>, watch <pipeline-id>, log <job-id>, lint [path], run, retry <pipeline-id>, cancel <pipeline-id>
 flags{list}:
-  --ref <branch>, --status <created|pending|running|success|failed|canceled|skipped|manual>, --limit <n> (default 20)
+  --ref <branch>, --sha <full-sha> (pipelines for one commit), --status <created|pending|running|success|failed|canceled|skipped|manual>, --limit <n> (default 20)
+flags{jobs}:
+  --name <job-name> (only the jobs with this exact name, without the pipeline's checks and verdict)
 flags{lint}:
   --merged! (also print the fully-expanded merged YAML), --ref <branch> (validate as if on this ref); path defaults to .gitlab-ci.yml, or pass - to read the config from stdin
 flags{status}:
@@ -386,7 +388,9 @@ examples:
   glab-axi ci view 12345
   glab-axi ci status --mr 42
   glab-axi ci status --branch feature-1
+  glab-axi ci list --sha 0123456789abcdef0123456789abcdef01234567
   glab-axi ci jobs 12345
+  glab-axi ci jobs 12345 --name deploy-staging
   glab-axi ci job 67890
   glab-axi ci play 67890
   glab-axi ci watch 12345
@@ -404,6 +408,7 @@ examples:
 
 async function ciList(args: string[], ctx?: RepoContext): Promise<string> {
   const ref = takeFlag(args, "--ref");
+  const sha = takeFlag(args, "--sha");
   const status = takeFlag(args, "--status");
   const limit = parseLimit(takeFlag(args, "--limit"), 20);
 
@@ -415,6 +420,7 @@ async function ciList(args: string[], ctx?: RepoContext): Promise<string> {
   // newest-created first, which is the "latest pipeline" `ci list` promises.
   params.set("order_by", "id");
   if (ref) params.set("ref", ref);
+  if (sha) params.set("sha", sha);
   if (status) params.set("status", status);
 
   const { data: items, total: totalCount } = await glApiList<Json>(
@@ -694,14 +700,32 @@ async function watchJob(
 }
 
 async function ciJobs(args: string[], ctx?: RepoContext): Promise<string> {
+  const name = takeFlag(args, "--name");
   const pid = takeNumber(args, "pipeline");
-  const jobs = await fetchJobs(pid, ctx);
+  const all = await fetchJobs(pid, ctx);
+  const jobs =
+    name === undefined
+      ? all
+      : { ...all, jobs: all.jobs.filter((job) => job.name === name) };
+  const help = renderHelp(
+    getSuggestions({ domain: "ci", action: "jobs", id: pid, repo: ctx }),
+  );
+  if (name !== undefined && jobs.jobs.length === 0) {
+    return renderOutput([
+      `jobs: no job named ${name} in pipeline ${pid}${all.truncated ? ` (only the first ${LIST_ALL_MAX_ROWS} jobs were read)` : ""}`,
+      renderHelp([
+        `Run \`glab-axi ci jobs ${pid}${repoFlag({ domain: "ci", action: "jobs", repo: ctx })}\` to see every job's name`,
+      ]),
+    ]);
+  }
+  // A name picks out a job, not a pipeline: checks and a verdict over one
+  // manual job would read "no jobs". The stuck check still applies.
   return renderOutput([
-    await renderSummary(jobs, ctx),
+    name === undefined
+      ? await renderSummary(jobs, ctx)
+      : await renderStuck(jobs.jobs, ctx),
     renderJobs(jobs.jobs),
-    renderHelp(
-      getSuggestions({ domain: "ci", action: "jobs", id: pid, repo: ctx }),
-    ),
+    help,
   ]);
 }
 
