@@ -117,6 +117,7 @@ glab-axi issue links 12
 glab-axi mr view 42 --full
 glab-axi mr view 42 --reviews
 glab-axi mr diff 42
+glab-axi mr threads 42 --unresolved
 glab-axi activity --since 2026-08-01 --until 2026-08-31 --tz +08:00
 glab-axi epic list --group my-org/platform
 glab-axi repo file CLAUDE.md
@@ -132,7 +133,7 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 |-----------|--------------|
 | (none)    | Dashboard of the current project |
 | `issue`   | list / view / links / create / edit / close / reopen / comment (`list` takes `--since`/`--until`/`--tz` and `--group`, and pages past 100 rows) |
-| `mr`      | list / view / create / update / merge / approve / unapprove / checks / diff / comment (by IID; `view`, `merge`, `checks`, and `diff` also take a full MR URL). `checks` and `view --reviews` report whether a red pipeline actually blocks merge; `create --approvals-required <n>` sets the MR's approval rule at creation |
+| `mr`      | list / view / create / update / merge / approve / unapprove / checks / diff / comment / threads / resolve / unresolve (by IID; `view`, `merge`, `checks`, and `diff` also take a full MR URL). `checks` and `view --reviews` report whether a red pipeline actually blocks merge; `comment --file --line` posts an inline diff thread; `create --approvals-required <n>` sets the MR's approval rule at creation |
 | `epic`    | list / view (group-scoped; always takes `--group`; requires GitLab Premium) |
 | `activity`| one-call digest of a date window: merged and open MRs, issues created / closed / touched, releases, tags (see [Group scope and activity digests](#group-scope-and-activity-digests)) |
 | `ci`      | list / view / status / jobs / watch / log / lint / run / retry / cancel (pipelines; `watch` blocks until a pipeline finishes and exits non-zero if it did not succeed; `lint` validates a `.gitlab-ci.yml` and exits non-zero when invalid) |
@@ -168,7 +169,7 @@ The HOST layers on top of that project resolution, in priority order: `--host <h
 
 `mr view`, `mr merge`, `mr checks`, and `mr diff` also accept a full merge request URL in place of the IID (e.g. `glab-axi mr view https://gitlab.example.com/group/project/-/merge_requests/42`); the URL's own host/project target the request, unless an explicit `-R` flag overrides it.
 
-`mr view --reviews` adds approval state (who approved, approvals given/required) and discussion-thread resolution counts. `mr diff` prints a bounded per-file summary (path, status, `+`/`-` line counts) by default; `--full` emits the complete reconstructed unified diff. `mr merge --auto` sets GitLab's merge-when-pipeline-succeeds: it merges immediately if there is no pipeline (or it already passed), otherwise it defers and reports the scheduled state instead of a merge commit SHA; it cannot combine with `--rebase`. When GitLab refuses a merge, the error names the specific cause (conflicts, a draft MR, unresolved discussions, missing approvals, a pipeline that hasn't passed, and so on) plus the command that clears it, instead of GitLab's opaque "Branch cannot be merged". `mr list` and `mr view` accept the same `--jq`/`--json` escape hatches as `api` (see below).
+`mr view --reviews` adds approval state (who approved, approvals given/required) and discussion-thread resolution counts. `mr threads <iid> [--unresolved] [--full]` lists each discussion thread with its id, resolved state, `file:line` position, and comments; `mr comment <iid> --file <path> --line <n> [--side new|old]` opens an inline thread on a line the MR adds (`new`, the default) or removes (`old`) - GitLab rejects any other position, and the error says how to pick a valid line; `mr resolve` / `mr unresolve <iid> <thread-id>` are idempotent (`already: yes` when nothing changed). `mr diff` prints a bounded per-file summary (path, status, `+`/`-` line counts) by default; `--full` emits the complete reconstructed unified diff. `mr merge --auto` sets GitLab's merge-when-pipeline-succeeds: it merges immediately if there is no pipeline (or it already passed), otherwise it defers and reports the scheduled state instead of a merge commit SHA; it cannot combine with `--rebase`. When GitLab refuses a merge, the error names the specific cause (conflicts, a draft MR, unresolved discussions, missing approvals, a pipeline that hasn't passed, and so on) plus the command that clears it, instead of GitLab's opaque "Branch cannot be merged". `mr list` and `mr view` accept the same `--jq`/`--json` escape hatches as `api` (see below).
 
 ```sh
 # explicit host + project

@@ -23,7 +23,13 @@ import { listUpTo } from "../paging.js";
 import { parseOpenWindow } from "../dates.js";
 import { getSuggestions, repoFlag } from "../suggestions.js";
 import { refuseSubcommand } from "../refusals.js";
-import { takeFlag, takeBoolFlag, takeNumber, parseLimit } from "../args.js";
+import {
+  takeFlag,
+  takeBoolFlag,
+  takeNumber,
+  getPositional,
+  parseLimit,
+} from "../args.js";
 import { parseFields, type FieldSpec } from "../fields.js";
 import {
   resolveUserId,
@@ -310,8 +316,8 @@ function viewSchema(full: boolean, includeComments: boolean): FieldDef[] {
 // ---------------------------------------------------------------------------
 
 export const MR_HELP = `usage: glab-axi mr <subcommand> [flags]
-subcommands[10]:
-  list, view <iid|url>, create, update <iid>, merge <iid|url>, approve <iid>, unapprove <iid>, checks <iid|url>, diff <iid|url>, comment <iid>
+subcommands[13]:
+  list, view <iid|url>, create, update <iid>, merge <iid|url>, approve <iid>, unapprove <iid>, checks <iid|url>, diff <iid|url>, comment <iid>, threads <iid|url>, resolve <iid> <thread-id>, unresolve <iid> <thread-id>
 flags{list}:
   --state <opened|closed|merged|all>, --source-branch/--head <b>, --target-branch/--base <b>, --label, --author <user|@me>, --assignee <user|@me>, --reviewer <user|@me>, --milestone <name>, --draft!, --since <date>, --until <date>, --tz <+HH:MM>, --limit <n> (default 30), --fields <a,b,c>, --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON)
 flags{view}:
@@ -329,9 +335,14 @@ flags{approve,unapprove}:
 flags{checks}:
   (none) - prints the MR pipeline's aggregate pass/fail/running counts + verdict, a pipeline_blocks_merge line (whether a red pipeline actually blocks this merge), plus a stuck section for any pending job no active runner can take; accepts an MR URL in place of the iid
 flags{comment}:
-  --body <text> or --body-file <path> (required)
+  --body <text> or --body-file <path> (required), --file <path> --line <n> (inline thread on that diff line), --side <new|old> (default new: a line the MR added; old: a line it removed)
+flags{threads}:
+  --unresolved! (only open resolvable threads), --full! (every note of every thread instead of the opening note's first 300 chars); accepts an MR URL in place of the iid
+flags{resolve,unresolve}:
+  (none) - takes the thread id from \`mr threads\`; idempotent, reports already: yes when nothing changed
 notes:
   @me in a user flag (--author, --assignee, --reviewer) names the authenticated user.
+  An inline comment must sit on a line the MR added (--side new) or removed (--side old); GitLab cannot place a single line number on unchanged context. Pick the line from \`mr diff <iid> --full\`.
   merge diagnoses a refusal (conflicts, draft, unresolved discussions, missing approvals, a pending pipeline, etc.) instead of passing through GitLab's opaque error, and suggests the command that clears it. A merge 401 is reported as FORBIDDEN only when GET /user reconfirms the account; a confirmed /user 401 remains AUTH_REQUIRED, and any other reconfirmation result is reported as inconclusive.
 examples:
   glab-axi mr list --state all --head feature-1 --limit 1
@@ -348,7 +359,10 @@ examples:
   glab-axi mr create --title "Add X" --source-branch feat --approvals-required 0 --remove-source-branch
   glab-axi mr merge 42 --squash --remove-source-branch
   glab-axi mr merge 42 --auto --squash
-  glab-axi mr update 42 --ready`;
+  glab-axi mr update 42 --ready
+  glab-axi mr threads 42 --unresolved
+  glab-axi mr comment 42 --file src/app.ts --line 17 --body "Handle the null case"
+  glab-axi mr resolve 42 6a1b2c3d`;
 
 // ---------------------------------------------------------------------------
 // Subcommands
@@ -1233,13 +1247,321 @@ async function mrUnapprove(args: string[], ctx?: RepoContext): Promise<string> {
   ]);
 }
 
+// ---------------------------------------------------------------------------
+// Discussion threads (mr threads / comment --file / resolve / unresolve)
+// ---------------------------------------------------------------------------
+
+/** Chars of a thread's opening note shown in the `mr threads` list. */
+const THREAD_BODY_CHARS = 300;
+/** Ceiling on discussions read for one MR; past this the list is truncated. */
+const THREADS_MAX = 500;
+const DIFF_SIDES = new Set(["new", "old"]);
+
+/** `path:line` for an inline note, `path` for a file note, "" for a general one. */
+function threadPosition(note: Json): string {
+  const p = note?.position;
+  if (!p) return "";
+  const path = p.new_path ?? p.old_path ?? "";
+  const line = p.new_line ?? p.old_line;
+  return line === null || line === undefined ? path : `${path}:${line}`;
+}
+
+/** The human notes of a discussion; system notes are events, not a thread. */
+function humanNotes(d: Json): Json[] {
+  const notes: Json[] = Array.isArray(d?.notes) ? d.notes : [];
+  return notes.filter((n) => n?.system !== true);
+}
+
+/** "yes"/"no" for a resolvable thread, "n/a" for a plain comment. */
+function threadResolved(d: Json): "yes" | "no" | "n/a" {
+  const resolvable = humanNotes(d).filter((n) => n?.resolvable === true);
+  if (resolvable.length === 0) return "n/a";
+  return resolvable.every((n) => n.resolved === true) ? "yes" : "no";
+}
+
+function threadSchema(full: boolean): FieldDef[] {
+  const base: FieldDef[] = [
+    field("id"),
+    custom("resolved", threadResolved),
+    custom("position", (d) => threadPosition(humanNotes(d)[0])),
+    custom("author", (d) => humanNotes(d)[0]?.author?.username ?? "unknown"),
+    custom("notes", (d) => humanNotes(d).length),
+  ];
+  if (full) {
+    base.push(
+      custom("thread", (d) =>
+        humanNotes(d).map((n) => ({
+          author: n.author?.username ?? "unknown",
+          body: n.body ?? "",
+          created: n.created_at ?? "",
+        })),
+      ),
+    );
+  } else {
+    base.push(
+      custom("body", (d) =>
+        truncateBody(humanNotes(d)[0]?.body, THREAD_BODY_CHARS),
+      ),
+    );
+  }
+  return base;
+}
+
+/**
+ * `mr threads <iid|url>` - every discussion on the MR that a person wrote,
+ * with its resolution state and diff position. `--unresolved` keeps only the
+ * resolvable threads still open, which is the reviewer's worklist. `--full`
+ * renders every note of every thread instead of the opening note's head.
+ */
+async function mrThreads(args: string[], ctx?: RepoContext): Promise<string> {
+  const unresolvedOnly = takeBoolFlag(args, "--unresolved");
+  const full = takeBoolFlag(args, "--full");
+  const { iid, ctx: target } = resolveMrRef(args, ctx);
+  const { data } = await listUpTo<Json>(
+    mrPath(target, iid, "/discussions"),
+    new URLSearchParams(),
+    THREADS_MAX,
+    { ctx: target },
+  );
+  const threads = data.filter((d) => humanNotes(d).length > 0);
+  const { resolved, unresolved } = threadResolution(threads);
+  const shown = unresolvedOnly
+    ? threads.filter((d) => threadResolved(d) === "no")
+    : threads;
+  const summary = `threads: ${resolved + unresolved} resolvable, ${resolved} resolved, ${unresolved} unresolved, ${threads.length - resolved - unresolved} comments`;
+  const help = renderHelp(
+    getSuggestions({
+      domain: "mr",
+      action: "threads",
+      id: iid,
+      isEmpty: shown.length === 0,
+      state: unresolved > 0 ? "unresolved" : "resolved",
+      repo: target,
+      ran: { full },
+    }),
+  );
+  if (shown.length === 0) {
+    return renderOutput([
+      summary,
+      unresolvedOnly
+        ? "threads: no unresolved threads"
+        : "threads: no discussion on this merge request",
+      help,
+    ]);
+  }
+  const truncated =
+    data.length >= THREADS_MAX
+      ? `truncated: first ${THREADS_MAX} discussions only`
+      : undefined;
+  if (full) {
+    return renderOutput([
+      summary,
+      truncated,
+      ...shown.map((d) => renderDetail("thread", d, threadSchema(true))),
+      help,
+    ]);
+  }
+  return renderOutput([
+    summary,
+    truncated,
+    renderList("threads", shown, threadSchema(false)),
+    help,
+  ]);
+}
+
+/**
+ * Turn a 400 on an inline position into the rule GitLab enforces but never
+ * states: a line the MR added takes `--side new`, one it removed takes
+ * `--side old`, and an unchanged context line cannot be addressed by one line
+ * number (it needs both, and they usually differ). Everything else passes.
+ */
+function positionError(err: unknown, file: string, line: number): never {
+  if (
+    err instanceof AxiError &&
+    (err.code === "VALIDATION_ERROR" || /line_code|position/i.test(err.message))
+  ) {
+    throw new AxiError(
+      `GitLab rejected the position ${file}:${line} - it must be a line the merge request added (--side new) or removed (--side old), not an unchanged context line`,
+      "VALIDATION_ERROR",
+      [
+        "Run `glab-axi mr diff <iid> --full` and pick a line that starts with + (--side new) or - (--side old)",
+        "Or drop --file/--line to post the note on the merge request as a whole",
+      ],
+    );
+  }
+  throw err;
+}
+
+/** Positive integer from a flag, or an actionable error. */
+function parseLineFlag(raw: string | undefined): number {
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw ?? "") || n <= 0) {
+    throw new AxiError(
+      `--line must be a positive line number, got: ${raw}`,
+      "VALIDATION_ERROR",
+    );
+  }
+  return n;
+}
+
+/**
+ * Start an inline discussion at `file:line` on the MR's current diff. The
+ * three SHAs come from `diff_refs` on the MR itself, so the position is pinned
+ * to the head the caller just read and no second lookup is needed.
+ */
+async function mrInlineComment(
+  target: RepoContext | undefined,
+  iid: number,
+  body: string,
+  file: string,
+  line: number,
+  side: string,
+): Promise<string> {
+  const mr = await glApi<Json>(mrPath(target, iid), { ctx: target });
+  const refs = mr?.diff_refs;
+  if (!refs?.base_sha || !refs?.head_sha || !refs?.start_sha) {
+    throw new AxiError(
+      `Merge request ${iid} has no diff to comment on (state: ${mr?.state ?? "unknown"})`,
+      "VALIDATION_ERROR",
+      ["Drop --file/--line to post a plain note instead"],
+    );
+  }
+  const position: Record<string, Json> = {
+    position_type: "text",
+    base_sha: refs.base_sha,
+    start_sha: refs.start_sha,
+    head_sha: refs.head_sha,
+    new_path: file,
+    old_path: file,
+  };
+  if (side === "old") position.old_line = line;
+  else position.new_line = line;
+  const discussion = await glApi<Json>(mrPath(target, iid, "/discussions"), {
+    method: "POST",
+    body: {
+      content: JSON.stringify({ body, position }),
+      contentType: "application/json",
+    },
+    ctx: target,
+  }).catch((err) => positionError(err, file, line));
+  const threadId = String(discussion?.id ?? "");
+  return renderOutput([
+    renderDetail(
+      "commented",
+      { iid, thread: threadId, position: `${file}:${line}`, status: "ok" },
+      [field("iid"), field("thread"), field("position"), field("status")],
+    ),
+    renderHelp(
+      getSuggestions({
+        domain: "mr",
+        action: "comment",
+        id: iid,
+        state: threadId,
+        repo: target,
+      }),
+    ),
+  ]);
+}
+
+/**
+ * `mr resolve|unresolve <iid> <thread-id>` - idempotent: a thread already in
+ * the requested state reports `already: yes` and is not touched, so a retry
+ * after a lost response is safe. A thread id GitLab does not know stays a
+ * NOT_FOUND rather than a silent no-op.
+ */
+async function mrSetThreadResolved(
+  args: string[],
+  ctx: RepoContext | undefined,
+  resolved: boolean,
+): Promise<string> {
+  const verb = resolved ? "resolve" : "unresolve";
+  const { iid, ctx: target } = resolveMrRef(args, ctx);
+  const threadId = getPositional(args, 0);
+  if (!threadId) {
+    throw new AxiError(
+      `Missing thread id for \`mr ${verb}\``,
+      "VALIDATION_ERROR",
+      [`Run \`glab-axi mr threads ${iid}\` to list thread ids`],
+    );
+  }
+  const path = mrPath(
+    target,
+    iid,
+    `/discussions/${encodeURIComponent(threadId)}`,
+  );
+  const before = await glApi<Json>(path, { ctx: target });
+  const resolvable = humanNotes(before).filter((n) => n?.resolvable === true);
+  if (resolvable.length === 0) {
+    throw new AxiError(
+      `Thread ${threadId} is a plain comment and cannot be ${verb}d`,
+      "VALIDATION_ERROR",
+      [
+        `Run \`glab-axi mr threads ${iid}\` to see which threads are resolvable`,
+      ],
+    );
+  }
+  const already = resolvable.every((n) => n.resolved === resolved);
+  if (!already) {
+    await glApi<Json>(path, {
+      method: "PUT",
+      fields: [`resolved=${resolved}`],
+      ctx: target,
+    });
+  }
+  return renderOutput([
+    renderDetail(
+      "thread",
+      {
+        iid,
+        id: threadId,
+        resolved: resolved ? "yes" : "no",
+        already: already ? "yes" : "no",
+      },
+      [field("iid"), field("id"), field("resolved"), field("already")],
+    ),
+    renderHelp(
+      getSuggestions({ domain: "mr", action: verb, id: iid, repo: target }),
+    ),
+  ]);
+}
+
+/**
+ * `mr comment <iid>` posts a note on the MR; with `--file <path> --line <n>`
+ * it opens an inline thread on that diff line instead and returns the thread
+ * id, so a follow-up `mr resolve` needs no lookup.
+ */
 async function mrComment(args: string[], ctx?: RepoContext): Promise<string> {
   const body = takeBody(args, { required: true });
-  const iid = takeNumber(args, "merge request");
-  await glApi<Json>(mrPath(ctx, iid, "/notes"), {
+  const file = takeFlag(args, "--file");
+  const lineRaw = takeFlag(args, "--line");
+  const side = (takeFlag(args, "--side") ?? "new").toLowerCase();
+  if ((file === undefined) !== (lineRaw === undefined)) {
+    throw new AxiError(
+      "--file and --line go together: both for an inline comment, neither for a plain note",
+      "VALIDATION_ERROR",
+    );
+  }
+  if (!DIFF_SIDES.has(side)) {
+    throw new AxiError(
+      `--side must be new or old, got: ${side}`,
+      "VALIDATION_ERROR",
+    );
+  }
+  const { iid, ctx: target } = resolveMrRef(args, ctx);
+  if (file !== undefined) {
+    return mrInlineComment(
+      target,
+      iid,
+      body!,
+      file,
+      parseLineFlag(lineRaw),
+      side,
+    );
+  }
+  await glApi<Json>(mrPath(target, iid, "/notes"), {
     method: "POST",
     rawFields: [`body=${body}`],
-    ctx,
+    ctx: target,
   });
   return renderOutput([
     renderDetail("commented", { iid, status: "ok" }, [
@@ -1247,7 +1569,12 @@ async function mrComment(args: string[], ctx?: RepoContext): Promise<string> {
       field("status"),
     ]),
     renderHelp(
-      getSuggestions({ domain: "mr", action: "comment", id: iid, repo: ctx }),
+      getSuggestions({
+        domain: "mr",
+        action: "comment",
+        id: iid,
+        repo: target,
+      }),
     ),
   ]);
 }
@@ -1340,6 +1667,12 @@ export async function mrCommand(
       return mrDiff(rest, ctx);
     case "comment":
       return mrComment(rest, ctx);
+    case "threads":
+      return mrThreads(rest, ctx);
+    case "resolve":
+      return mrSetThreadResolved(rest, ctx, true);
+    case "unresolve":
+      return mrSetThreadResolved(rest, ctx, false);
     case "--help":
     case "-h":
     case "help":

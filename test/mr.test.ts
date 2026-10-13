@@ -1438,3 +1438,310 @@ describe("mr list scope and window", () => {
     );
   });
 });
+
+describe("mr threads", () => {
+  const discussion = (overrides: Record<string, unknown> = {}) => ({
+    id: "abc123",
+    individual_note: false,
+    notes: [
+      {
+        id: 1,
+        system: false,
+        resolvable: true,
+        resolved: false,
+        author: { username: "alice" },
+        body: "Handle the null case",
+        created_at: "2026-08-19T08:27:56Z",
+        position: {
+          new_path: "src/app.ts",
+          old_path: "src/app.ts",
+          new_line: 17,
+          old_line: null,
+        },
+      },
+      {
+        id: 2,
+        system: false,
+        resolvable: true,
+        resolved: false,
+        author: { username: "bob" },
+        body: "Done in the next push",
+        created_at: "2026-08-19T09:00:00Z",
+      },
+    ],
+    ...overrides,
+  });
+  const systemNote = {
+    id: "sys",
+    individual_note: true,
+    notes: [
+      {
+        id: 9,
+        system: true,
+        resolvable: false,
+        body: "changed the description",
+      },
+    ],
+  };
+  const plainComment = {
+    id: "plain",
+    individual_note: true,
+    notes: [
+      {
+        id: 5,
+        system: false,
+        resolvable: false,
+        author: { username: "carol" },
+        body: "LGTM overall",
+      },
+    ],
+  };
+
+  it("lists human threads with resolution and diff position, dropping system notes", async () => {
+    glApiMock.mockResolvedValueOnce([systemNote, discussion(), plainComment]);
+    const out = await mrCommand(["threads", "42"], ctx);
+    expect(String(glApiMock.mock.calls[0][0])).toBe(
+      `projects/${PID}/merge_requests/42/discussions?per_page=100`,
+    );
+    expect(out).toContain(
+      "threads: 1 resolvable, 0 resolved, 1 unresolved, 1 comments",
+    );
+    expect(out).toContain("threads[2]{id,resolved,position,author,notes,body}");
+    expect(out).toContain(
+      'abc123,no,"src/app.ts:17",alice,2,Handle the null case',
+    );
+    expect(out).toContain('plain,n/a,"",carol,1,LGTM overall');
+    expect(out).not.toContain("changed the description");
+    expect(out).toContain("mr resolve 42 <thread-id>");
+  });
+
+  it("--unresolved keeps only open resolvable threads", async () => {
+    const resolved = discussion({
+      id: "done",
+      notes: discussion().notes.map((n) => ({ ...n, resolved: true })),
+    });
+    glApiMock.mockResolvedValueOnce([resolved, discussion(), plainComment]);
+    const out = await mrCommand(["threads", "42", "--unresolved"], ctx);
+    expect(out).toContain("threads[1]");
+    expect(out).toContain("abc123,no");
+    expect(out).not.toContain("done,yes");
+    expect(out).not.toContain("plain,n/a");
+  });
+
+  it("suggests --full while unresolved threads are shown in brief", async () => {
+    glApiMock.mockResolvedValueOnce([discussion()]);
+    const out = await mrCommand(["threads", "42"], ctx);
+    expect(out).toContain("mr threads 42 --full");
+  });
+
+  it("--full renders every note of every thread", async () => {
+    glApiMock.mockResolvedValueOnce([discussion()]);
+    const out = await mrCommand(["threads", "42", "--full"], ctx);
+    expect(out).toContain("thread:\n  id: abc123");
+    expect(out).toContain("thread[2]{author,body,created}");
+    expect(out).toContain("bob,Done in the next push");
+    expect(out).toContain("mr resolve 42 <thread-id>");
+    expect(out).not.toContain("mr threads 42 --full");
+  });
+
+  it("says so when there is no discussion, and when nothing is open", async () => {
+    glApiMock.mockResolvedValueOnce([systemNote]);
+    let out = await mrCommand(["threads", "42"], ctx);
+    expect(out).toContain("threads: no discussion on this merge request");
+    expect(out).toContain("mr comment 42 --file <path> --line <n>");
+    const resolved = discussion({
+      notes: discussion().notes.map((n) => ({ ...n, resolved: true })),
+    });
+    glApiMock.mockResolvedValueOnce([resolved]);
+    out = await mrCommand(["threads", "42", "--unresolved"], ctx);
+    expect(out).toContain("threads: 1 resolvable, 1 resolved, 0 unresolved");
+    expect(out).toContain("threads: no unresolved threads");
+  });
+});
+
+describe("mr comment --file/--line", () => {
+  const mrWithRefs = {
+    iid: 42,
+    state: "opened",
+    diff_refs: {
+      base_sha: "b".repeat(40),
+      start_sha: "s".repeat(40),
+      head_sha: "h".repeat(40),
+    },
+  };
+
+  it("posts an inline discussion positioned from the MR's diff_refs and returns the thread id", async () => {
+    glApiMock
+      .mockResolvedValueOnce(mrWithRefs)
+      .mockResolvedValueOnce({ id: "thread9", notes: [] });
+    const out = await mrCommand(
+      [
+        "comment",
+        "42",
+        "--file",
+        "src/app.ts",
+        "--line",
+        "17",
+        "--body",
+        "Handle null",
+      ],
+      ctx,
+    );
+    const [path, opts] = glApiMock.mock.calls[1];
+    expect(path).toBe(`projects/${PID}/merge_requests/42/discussions`);
+    expect(opts.method).toBe("POST");
+    expect(opts.body.contentType).toBe("application/json");
+    const sent = JSON.parse(opts.body.content);
+    expect(sent.body).toBe("Handle null");
+    expect(sent.position).toEqual({
+      position_type: "text",
+      base_sha: "b".repeat(40),
+      start_sha: "s".repeat(40),
+      head_sha: "h".repeat(40),
+      new_path: "src/app.ts",
+      old_path: "src/app.ts",
+      new_line: 17,
+    });
+    expect(out).toContain("thread: thread9");
+    expect(out).toContain('position: "src/app.ts:17"');
+    expect(out).toContain("mr resolve 42 thread9");
+  });
+
+  it("--side old sets old_line instead", async () => {
+    glApiMock
+      .mockResolvedValueOnce(mrWithRefs)
+      .mockResolvedValueOnce({ id: "t" });
+    await mrCommand(
+      [
+        "comment",
+        "42",
+        "--file",
+        "a.ts",
+        "--line",
+        "3",
+        "--side",
+        "old",
+        "--body",
+        "x",
+      ],
+      ctx,
+    );
+    const sent = JSON.parse(glApiMock.mock.calls[1][1].body.content);
+    expect(sent.position.old_line).toBe(3);
+    expect(sent.position.new_line).toBeUndefined();
+  });
+
+  it("maps GitLab's position rejection to the added/removed-line rule", async () => {
+    glApiMock
+      .mockResolvedValueOnce(mrWithRefs)
+      .mockRejectedValueOnce(
+        new AxiError(
+          '400 Bad request - Note {:line_code=>["can\'t be blank"]}',
+          "VALIDATION_ERROR",
+        ),
+      );
+    await expect(
+      mrCommand(
+        ["comment", "42", "--file", "a.ts", "--line", "3", "--body", "x"],
+        ctx,
+      ),
+    ).rejects.toThrow(/not an unchanged context line/);
+  });
+
+  it("rejects --file without --line, a bad --side, and a non-numeric --line", async () => {
+    await expect(
+      mrCommand(["comment", "42", "--file", "a.ts", "--body", "x"], ctx),
+    ).rejects.toThrow(/--file and --line go together/);
+    await expect(
+      mrCommand(
+        [
+          "comment",
+          "42",
+          "--file",
+          "a.ts",
+          "--line",
+          "3",
+          "--side",
+          "left",
+          "--body",
+          "x",
+        ],
+        ctx,
+      ),
+    ).rejects.toThrow(/--side must be new or old/);
+    await expect(
+      mrCommand(
+        ["comment", "42", "--file", "a.ts", "--line", "abc", "--body", "x"],
+        ctx,
+      ),
+    ).rejects.toThrow(/--line must be a positive line number/);
+    expect(glApiMock).not.toHaveBeenCalled();
+  });
+
+  it("without --file still posts a plain note", async () => {
+    glApiMock.mockResolvedValueOnce({});
+    const out = await mrCommand(["comment", "42", "--body", "hi"], ctx);
+    expect(glApiMock.mock.calls[0][0]).toBe(
+      `projects/${PID}/merge_requests/42/notes`,
+    );
+    expect(out).toContain("status: ok");
+    expect(out).not.toContain("thread:");
+  });
+});
+
+describe("mr resolve / unresolve", () => {
+  const thread = (resolved: boolean) => ({
+    id: "t1",
+    notes: [
+      { system: false, resolvable: true, resolved },
+      { system: false, resolvable: true, resolved },
+    ],
+  });
+
+  it("resolves an open thread with a PUT", async () => {
+    glApiMock.mockResolvedValueOnce(thread(false)).mockResolvedValueOnce({});
+    const out = await mrCommand(["resolve", "42", "t1"], ctx);
+    const [path, opts] = glApiMock.mock.calls[1];
+    expect(path).toBe(`projects/${PID}/merge_requests/42/discussions/t1`);
+    expect(opts.method).toBe("PUT");
+    expect(opts.fields).toEqual(["resolved=true"]);
+    expect(out).toContain("resolved: yes");
+    expect(out).toContain("already: no");
+  });
+
+  it("is idempotent: an already-resolved thread is not touched", async () => {
+    glApiMock.mockResolvedValueOnce(thread(true));
+    const out = await mrCommand(["resolve", "42", "t1"], ctx);
+    expect(glApiMock).toHaveBeenCalledTimes(1);
+    expect(out).toContain("already: yes");
+  });
+
+  it("unresolve flips the flag the other way", async () => {
+    glApiMock.mockResolvedValueOnce(thread(true)).mockResolvedValueOnce({});
+    const out = await mrCommand(["unresolve", "42", "t1"], ctx);
+    expect(glApiMock.mock.calls[1][1].fields).toEqual(["resolved=false"]);
+    expect(out).toContain("resolved: no");
+  });
+
+  it("refuses a plain comment and requires a thread id", async () => {
+    glApiMock.mockResolvedValueOnce({
+      id: "p",
+      notes: [{ system: false, resolvable: false }],
+    });
+    await expect(mrCommand(["resolve", "42", "p"], ctx)).rejects.toThrow(
+      /plain comment and cannot be resolved/,
+    );
+    await expect(mrCommand(["resolve", "42"], ctx)).rejects.toThrow(
+      /Missing thread id/,
+    );
+  });
+
+  it("lets an unknown thread surface as NOT_FOUND", async () => {
+    glApiMock.mockRejectedValueOnce(
+      new AxiError("404 Discussion Not Found", "NOT_FOUND"),
+    );
+    await expect(
+      mrCommand(["resolve", "42", "nope"], ctx),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+});

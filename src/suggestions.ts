@@ -260,6 +260,46 @@ const table: Entry[] = [
     ],
   },
   {
+    match: (c) => c.domain === "mr" && c.action === "comment" && !!c.state,
+    lines: (c) => [
+      `Run \`glab-axi mr resolve ${c.id} ${c.state}${repoFlag(c)}\` once the point is addressed`,
+      `Run \`glab-axi mr threads ${c.id} --unresolved${repoFlag(c)}\` to see what is still open`,
+    ],
+  },
+  {
+    match: (c) =>
+      c.domain === "mr" && c.action === "threads" && c.isEmpty === true,
+    lines: (c) => [
+      `Run \`glab-axi mr comment ${c.id} --file <path> --line <n> --body "..."${repoFlag(c)}\` to start an inline thread`,
+      `Run \`glab-axi mr approve ${c.id}${repoFlag(c)}\` if the review is done`,
+    ],
+  },
+  {
+    match: (c) =>
+      c.domain === "mr" && c.action === "threads" && c.state === "unresolved",
+    lines: (c) => [
+      `Run \`glab-axi mr resolve ${c.id} <thread-id>${repoFlag(c)}\` to resolve a thread`,
+      ...when(
+        !c.ran?.full,
+        `Run \`glab-axi mr threads ${c.id} --full${repoFlag(c)}\` to read every note`,
+      ),
+    ],
+  },
+  {
+    match: (c) => c.domain === "mr" && c.action === "threads",
+    lines: (c) => [
+      `Run \`glab-axi mr approve ${c.id}${repoFlag(c)}\` if the review is done`,
+      `Run \`glab-axi mr view ${c.id} --reviews${repoFlag(c)}\` for approvals and merge readiness`,
+    ],
+  },
+  {
+    match: (c) =>
+      c.domain === "mr" && (c.action === "resolve" || c.action === "unresolve"),
+    lines: (c) => [
+      `Run \`glab-axi mr threads ${c.id} --unresolved${repoFlag(c)}\` to see what is still open`,
+    ],
+  },
+  {
     match: (c) =>
       c.domain === "mr" &&
       (c.action === "update" ||
