@@ -1,12 +1,4 @@
-import {
-  mkdtempSync,
-  mkdirSync,
-  lstatSync,
-  writeFileSync,
-  readFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { encode } from "@toon-format/toon";
 import {
   glApi,
@@ -33,6 +25,7 @@ import {
   getPositional,
 } from "../args.js";
 import { sleep } from "../sleep.js";
+import { spillText } from "../spill.js";
 import {
   field,
   lower,
@@ -607,57 +600,9 @@ function stripAnsi(text: string): string {
   return text.replace(ANSI_PATTERN, "");
 }
 
-const SPILL_DIR = join(tmpdir(), "glab-axi-logs");
-
-/**
- * Create (or reuse) the stable spill directory, refusing to write through a
- * pre-planted symlink or a pre-existing directory owned by another user or
- * group/other-writable - `mkdirSync`'s `mode` does not chmod a directory that
- * already exists, so a real but unsafe directory at SPILL_DIR would otherwise
- * pass silently. `lstatSync` deliberately does not follow symlinks. Any of
- * these checks failing throws, and the caller falls back to a fresh mkdtemp
- * dir instead of writing a trace (which can carry leaked CI secrets) through
- * an unsafe path.
- */
-function ensureSpillDir(): string {
-  mkdirSync(SPILL_DIR, { recursive: true, mode: 0o700 });
-  const st = lstatSync(SPILL_DIR);
-  const ownedByUs = process.getuid === undefined || st.uid === process.getuid();
-  if (!st.isDirectory() || !ownedByUs || (st.mode & 0o077) !== 0) {
-    throw new Error("spill directory is not safe to write into");
-  }
-  return SPILL_DIR;
-}
-
-/**
- * Spill the whole trace to a temp file so `--full` is not the only way out of a
- * truncated log: the agent greps the file for earlier context instead of paying
- * for the entire trace in its context window.
- *
- * Written into one stable per-user directory, keyed by job id, so a repeat
- * `ci log` on the same job overwrites its file instead of stranding a fresh
- * directory every call.
- *
- * Returns undefined when the write fails - the path is reported only if the file
- * is really there, and a read-only tmpdir must not fail a read-only command.
- */
+/** Spill the whole trace beside its job id; see `spillText`. */
 function spillLog(jobId: number, trace: string): string | undefined {
-  try {
-    const file = join(ensureSpillDir(), `${jobId}-trace.log`);
-    writeFileSync(file, trace);
-    return file;
-  } catch {
-    try {
-      const file = join(
-        mkdtempSync(join(tmpdir(), "glab-axi-logs-")),
-        `${jobId}-trace.log`,
-      );
-      writeFileSync(file, trace);
-      return file;
-    } catch {
-      return undefined;
-    }
-  }
+  return spillText(`${jobId}-trace.log`, trace);
 }
 
 async function ciLog(args: string[], ctx?: RepoContext): Promise<string> {

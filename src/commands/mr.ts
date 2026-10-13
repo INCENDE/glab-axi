@@ -17,6 +17,7 @@ import {
 } from "../machine.js";
 import { resolveMrPipeline, fetchJobs, renderSummary } from "./ci.js";
 import { takeBody, truncateBody } from "../body.js";
+import { renderDiff } from "../diff.js";
 import { formatCountLine } from "../format.js";
 import { listUpTo } from "../paging.js";
 import { parseOpenWindow } from "../dates.js";
@@ -149,61 +150,6 @@ function resolveMrRef(
     return { iid: fromUrl.iid, ctx: target };
   }
   return { iid: takeNumber(args, "merge request"), ctx };
-}
-
-// ---------------------------------------------------------------------------
-// Diff helpers (mr diff)
-// ---------------------------------------------------------------------------
-
-/** Classify a changed file from its GitLab MR change flags. */
-function changeStatus(c: Json): string {
-  if (c.new_file) return "added";
-  if (c.deleted_file) return "deleted";
-  if (c.renamed_file) return "renamed";
-  return "modified";
-}
-
-/** Display path: `old -> new` for a rename, otherwise the file's path. */
-function changePath(c: Json): string {
-  if (c.renamed_file && c.old_path && c.old_path !== c.new_path) {
-    return `${c.old_path} -> ${c.new_path}`;
-  }
-  return c.new_path ?? c.old_path ?? "";
-}
-
-/** Count +/- lines in a hunk body (the `+++`/`---` guards are defensive). */
-function countDiffLines(diff: unknown): {
-  additions: number;
-  deletions: number;
-} {
-  let additions = 0;
-  let deletions = 0;
-  if (typeof diff === "string") {
-    for (const line of diff.split("\n")) {
-      if (line.startsWith("+") && !line.startsWith("+++")) additions++;
-      else if (line.startsWith("-") && !line.startsWith("---")) deletions++;
-    }
-  }
-  return { additions, deletions };
-}
-
-/**
- * Reconstruct a complete per-file unified diff. GitLab's `changes[].diff` is
- * only the hunk body (starts at `@@`), so we prepend the git/`---`/`+++` header
- * lines it omits, mapping new/deleted files to /dev/null.
- */
-function fileDiff(c: Json): string {
-  const oldp = c.old_path ?? c.new_path ?? "";
-  const newp = c.new_path ?? c.old_path ?? "";
-  const lines = [`diff --git a/${oldp} b/${newp}`];
-  if (c.new_file) lines.push(`new file mode ${c.b_mode ?? "100644"}`);
-  if (c.deleted_file) lines.push(`deleted file mode ${c.a_mode ?? "100644"}`);
-  if (c.renamed_file) lines.push(`rename from ${oldp}`, `rename to ${newp}`);
-  const body = typeof c.diff === "string" ? c.diff : "";
-  if (c.renamed_file && body === "") return lines.join("\n");
-  lines.push(c.new_file ? "--- /dev/null" : `--- a/${oldp}`);
-  lines.push(c.deleted_file ? "+++ /dev/null" : `+++ b/${newp}`);
-  return `${lines.join("\n")}\n${body}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1344,70 +1290,22 @@ async function mrDiff(args: string[], ctx?: RepoContext): Promise<string> {
     ctx: target,
   });
   const changes: Json[] = Array.isArray(data?.changes) ? data.changes : [];
-  const overflow = data?.overflow === true;
-
-  const nextSteps = getSuggestions({
-    domain: "mr",
-    action: "diff",
-    id: iid,
-    repo: target,
+  return renderDiff({
+    label: "merge_request_diff",
+    head: { iid },
+    changes,
+    overflow: data?.overflow === true,
+    overflowNote: "server-truncated: very large MR",
+    full,
+    emptyLine: `diff: no file changes found for merge request ${iid}`,
+    fullCommand: `glab-axi mr diff ${iid} --full${repoFlag({ domain: "mr", action: "diff", repo: target })}`,
+    nextSteps: getSuggestions({
+      domain: "mr",
+      action: "diff",
+      id: iid,
+      repo: target,
+    }),
   });
-
-  if (changes.length === 0) {
-    return renderOutput([
-      `diff: no file changes found for merge request ${iid}`,
-      renderHelp(nextSteps),
-    ]);
-  }
-
-  let additions = 0;
-  let deletions = 0;
-  const files = changes.map((c) => {
-    const counts = countDiffLines(c.diff);
-    additions += counts.additions;
-    deletions += counts.deletions;
-    return { path: changePath(c), status: changeStatus(c), ...counts };
-  });
-  const plural = files.length === 1 ? "" : "s";
-  const summary = `diff: ${files.length} file${plural} changed, +${additions} -${deletions}${overflow ? " (server-truncated: very large MR)" : ""}`;
-
-  if (full) {
-    const patch = changes.map(fileDiff).join("\n");
-    const envelope: Record<string, Json> = {
-      iid,
-      files_changed: files.length,
-      additions,
-      deletions,
-      diff: patch,
-    };
-    if (overflow) envelope.truncated = true;
-    return renderOutput([
-      renderDetail("merge_request_diff", envelope, [
-        field("iid"),
-        field("files_changed"),
-        field("additions"),
-        field("deletions"),
-        ...(overflow ? [field("truncated")] : []),
-        field("diff"),
-      ]),
-      renderHelp(nextSteps),
-    ]);
-  }
-
-  const help = renderHelp([
-    `Run \`glab-axi mr diff ${iid} --full${repoFlag({ domain: "mr", action: "diff", repo: target })}\` for the complete unified diff`,
-    ...nextSteps,
-  ]);
-  return renderOutput([
-    summary,
-    renderList("files", files, [
-      field("path"),
-      field("status"),
-      field("additions"),
-      field("deletions"),
-    ]),
-    help,
-  ]);
 }
 
 // ---------------------------------------------------------------------------
