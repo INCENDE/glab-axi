@@ -18,6 +18,7 @@ import {
 import { resolveMrPipeline, fetchJobs, renderSummary } from "./ci.js";
 import { DESCRIPTION_FLAGS, takeBody, truncateBody } from "../body.js";
 import { renderDiff } from "../diff.js";
+import { sleep } from "../sleep.js";
 import { formatCountLine } from "../format.js";
 import { listUpTo } from "../paging.js";
 import { parseOpenWindow } from "../dates.js";
@@ -88,10 +89,6 @@ function mrPath(
   suffix = "",
 ): string {
   return `projects/${requireProject(ctx)}/merge_requests/${iid}${suffix}`;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
@@ -343,6 +340,7 @@ flags{resolve,unresolve}:
 notes:
   @me in a user flag (--author, --assignee, --reviewer) names the authenticated user.
   An inline comment must sit on a line the MR added (--side new) or removed (--side old); GitLab cannot place a single line number on unchanged context. Pick the line from \`mr diff <iid> --full\`.
+  merge with no method follows the MR's squash_on_merge (the project's squash option folded into the MR's own flag), so a project that squashes by default is squashed; --merge asks for a merge commit. It waits out GitLab's mergeability check on a just-created MR instead of failing on it.
   merge diagnoses a refusal (conflicts, draft, unresolved discussions, missing approvals, a pending pipeline, etc.) instead of passing through GitLab's opaque error, and suggests the command that clears it. A merge 401 is reported as FORBIDDEN only when GET /user reconfirms the account; a confirmed /user 401 remains AUTH_REQUIRED, and any other reconfirmation result is reported as inconclusive.
 examples:
   glab-axi mr list --state all --head feature-1 --limit 1
@@ -776,11 +774,12 @@ async function mrUpdate(args: string[], ctx?: RepoContext): Promise<string> {
   ]);
 }
 
-const REBASE_POLL_INTERVAL_MS = 1500;
-const REBASE_POLL_MAX_ATTEMPTS = 30; // ~45s
+const MR_POLL_INTERVAL_MS = 1500;
+const MR_POLL_MAX_ATTEMPTS = 30; // ~45s
 
 // detailed_merge_status values that are still settling — the merge endpoint
-// rejects a merge while in any of these, so we wait them out after a rebase.
+// rejects a merge while in any of these, so we wait them out before a merge,
+// and after a rebase.
 const TRANSIENT_MERGE_STATUS = new Set(["checking", "preparing", "unchecked"]);
 
 /**
@@ -790,8 +789,8 @@ const TRANSIENT_MERGE_STATUS = new Set(["checking", "preparing", "unchecked"]);
  * follow-up merge 422s.
  */
 async function waitForRebase(iid: number, ctx?: RepoContext): Promise<Json> {
-  for (let attempt = 0; attempt < REBASE_POLL_MAX_ATTEMPTS; attempt++) {
-    await sleep(REBASE_POLL_INTERVAL_MS);
+  for (let attempt = 0; attempt < MR_POLL_MAX_ATTEMPTS; attempt++) {
+    await sleep(MR_POLL_INTERVAL_MS);
     const mr = await glApi<Json>(
       `${mrPath(ctx, iid)}?include_rebase_in_progress=true`,
       {
@@ -811,12 +810,33 @@ async function waitForRebase(iid: number, ctx?: RepoContext): Promise<Json> {
     }
   }
   throw new AxiError(
-    `Rebase did not finish within ${(REBASE_POLL_INTERVAL_MS * REBASE_POLL_MAX_ATTEMPTS) / 1000}s`,
+    `Rebase did not finish within ${(MR_POLL_INTERVAL_MS * MR_POLL_MAX_ATTEMPTS) / 1000}s`,
     "TIMEOUT",
     [
       `Run \`glab-axi mr view ${iid} --full\` to check rebase progress, then retry merge`,
     ],
   );
+}
+
+/**
+ * GitLab computes whether an MR can merge in the background, and refuses a
+ * merge while it is still doing so - the usual state of an MR created a moment
+ * ago. Wait that out instead of handing the caller a retry loop. On the poll
+ * bound this returns the last snapshot rather than throwing: the merge is then
+ * attempted, and a refusal is diagnosed like any other.
+ */
+async function waitForMergeStatus(
+  iid: number,
+  snapshot: Json,
+  ctx?: RepoContext,
+): Promise<Json> {
+  let mr = snapshot;
+  for (let attempt = 0; attempt < MR_POLL_MAX_ATTEMPTS; attempt++) {
+    await sleep(MR_POLL_INTERVAL_MS);
+    mr = await glApi<Json>(mrPath(ctx, iid), { ctx });
+    if (!TRANSIENT_MERGE_STATUS.has(mr.detailed_merge_status ?? "")) return mr;
+  }
+  return mr;
 }
 
 /**
@@ -879,6 +899,15 @@ function mergeBlocker(
       reason: "is waiting for its pipeline to finish",
       fix: `Run \`glab-axi mr merge ${iid} --auto${r}\` to merge automatically once it passes`,
     },
+    ...Object.fromEntries(
+      [...TRANSIENT_MERGE_STATUS].map((status) => [
+        status,
+        {
+          reason: "is still being checked for mergeability",
+          fix: `Re-run the merge in a few seconds, once \`glab-axi mr view ${iid} --full${r}\` shows a settled merge_status`,
+        },
+      ]),
+    ),
     requested_changes: { reason: "has changes requested by a reviewer" },
     blocked_status: { reason: "is blocked by another merge request" },
     external_status_checks: { reason: "has failing external status checks" },
@@ -1082,11 +1111,22 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
   if (method === "rebase") {
     await glApi<Json>(mrPath(ctx, iid, "/rebase"), { method: "PUT", ctx });
     mergeSnapshot = await waitForRebase(iid, ctx);
+  } else if (TRANSIENT_MERGE_STATUS.has(mr.detailed_merge_status ?? "")) {
+    mergeSnapshot = await waitForMergeStatus(iid, mr, ctx);
   }
+
+  // With no method named, follow GitLab's own answer for this MR:
+  // `squash_on_merge` folds the project's squash option into the MR's flag,
+  // so a project that squashes by default is squashed here too. An explicit
+  // --merge asks for a merge commit, so it clears the MR's squash flag.
+  const squash =
+    method === "squash" ||
+    (method === undefined && mergeSnapshot.squash_on_merge === true);
 
   const fields: string[] = [];
   const rawFields: string[] = [];
-  if (method === "squash") fields.push("squash=true");
+  if (squash) fields.push("squash=true");
+  else if (method === "merge") fields.push("squash=false");
   if (removeSource) fields.push("should_remove_source_branch=true");
   // Auto-merge: GitLab merges once the head pipeline succeeds. If there is no
   // pipeline (or it already passed) GitLab merges immediately instead.
@@ -1108,6 +1148,13 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
     getSuggestions({ domain: "mr", action: "merge", id: iid, repo: ctx }),
   );
 
+  // Report the squash the server will apply, not the one requested: a project
+  // that always squashes overrides squash=false.
+  const squashed =
+    typeof merged.squash_on_merge === "boolean"
+      ? merged.squash_on_merge
+      : squash;
+
   // Auto-merge that didn't merge immediately: report the scheduled state rather
   // than a (nonexistent) merge commit.
   if (auto && (merged.state ?? "") !== "merged") {
@@ -1120,12 +1167,14 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
           auto_merge: "enabled",
           merge_when_pipeline_succeeds:
             merged.merge_when_pipeline_succeeds === true ? "yes" : "no",
+          squash: squashed ? "yes" : "no",
         },
         [
           field("iid"),
           field("state"),
           field("auto_merge"),
           field("merge_when_pipeline_succeeds"),
+          field("squash"),
         ],
       ),
       help,
@@ -1138,7 +1187,7 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
       {
         iid: merged.iid ?? iid,
         state: merged.state ?? "merged",
-        method: method ?? "merge",
+        method: method === "rebase" ? "rebase" : squashed ? "squash" : "merge",
         merge_commit_sha:
           merged.merge_commit_sha ?? merged.squash_commit_sha ?? null,
       },

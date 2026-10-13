@@ -34,6 +34,11 @@ vi.mock("../src/gl.js", () => {
   };
 });
 
+// Rebase and mergeability polls wait between reads; never wait in tests.
+vi.mock("../src/sleep.js", () => ({
+  sleep: vi.fn().mockResolvedValue(undefined),
+}));
+
 import { mrCommand } from "../src/commands/mr.js";
 import { glApi, glApiResult, runJq } from "../src/gl.js";
 import { AxiError, exitCodeForError, mapGlError } from "../src/errors.js";
@@ -614,6 +619,71 @@ describe("mr merge", () => {
     const fields = glApiMock.mock.calls[1][1].fields;
     expect(fields).toContain("squash=true");
     expect(fields).toContain("merge_when_pipeline_succeeds=true");
+  });
+
+  it("squashes with no method when GitLab says the MR squashes on merge", async () => {
+    glApiMock.mockResolvedValueOnce(mr({ squash_on_merge: true }));
+    glApiMock.mockResolvedValueOnce(
+      mr({
+        state: "opened",
+        merge_when_pipeline_succeeds: true,
+        squash_on_merge: true,
+      }),
+    );
+    const out = await mrCommand(["merge", "42", "--auto"], ctx);
+    expect(glApiMock.mock.calls[1][1].fields).toContain("squash=true");
+    expect(out).toContain("squash: yes");
+  });
+
+  it("sends no squash field with no method on a project that does not squash", async () => {
+    glApiMock.mockResolvedValueOnce(mr({ squash_on_merge: false }));
+    glApiMock.mockResolvedValueOnce(
+      mr({ state: "merged", merge_commit_sha: "abc" }),
+    );
+    const out = await mrCommand(["merge", "42"], ctx);
+    const fields: string[] = glApiMock.mock.calls[1][1].fields;
+    expect(fields.some((f) => f.startsWith("squash="))).toBe(false);
+    expect(out).toContain("method: merge");
+  });
+
+  it("clears the squash flag for an explicit --merge, and reports what the server did", async () => {
+    glApiMock.mockResolvedValueOnce(mr({ squash_on_merge: true }));
+    // A project that always squashes overrides squash=false.
+    glApiMock.mockResolvedValueOnce(
+      mr({ state: "merged", squash_on_merge: true, squash_commit_sha: "s1" }),
+    );
+    const out = await mrCommand(["merge", "42", "--merge"], ctx);
+    expect(glApiMock.mock.calls[1][1].fields).toContain("squash=false");
+    expect(out).toContain("method: squash");
+  });
+
+  it("waits out GitLab's mergeability check on a just-created MR, then merges", async () => {
+    glApiMock.mockResolvedValueOnce(mr({ detailed_merge_status: "checking" }));
+    glApiMock.mockResolvedValueOnce(mr({ detailed_merge_status: "checking" }));
+    glApiMock.mockResolvedValueOnce(mr({ detailed_merge_status: "mergeable" }));
+    glApiMock.mockResolvedValueOnce(
+      mr({ state: "opened", merge_when_pipeline_succeeds: true }),
+    );
+    const out = await mrCommand(["merge", "42", "--auto"], ctx);
+    expect(glApiMock).toHaveBeenCalledTimes(4);
+    expect(glApiMock.mock.calls[3][0]).toContain("/merge");
+    expect(out).toContain("auto_merge: enabled");
+  });
+
+  it("tries the merge after the poll bound and diagnoses a still-checking MR", async () => {
+    glApiMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/merge")) {
+        throw new AxiError("Branch cannot be merged", "VALIDATION_ERROR");
+      }
+      return mr({ detailed_merge_status: "unchecked" });
+    });
+    const err = (await mrCommand(["merge", "42"], ctx).catch(
+      (e) => e,
+    )) as AxiError;
+    expect(err.message).toContain("is still being checked for mergeability");
+    expect(
+      glApiMock.mock.calls.filter(([p]) => String(p).endsWith("/merge")),
+    ).toHaveLength(1);
   });
 
   it("rejects --auto combined with --rebase", async () => {
