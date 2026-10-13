@@ -141,6 +141,96 @@ describe("api flag passthrough", () => {
     await apiCommand(["projects/{project}/members", "--paginate"], ctx);
     expect(glApiResultMock.mock.calls[0][1].paginate).toBe(true);
   });
+
+  it("reads the wrapped CLI's short flags instead of dropping them", async () => {
+    glApiResultMock.mockResolvedValueOnce(ok({}));
+    await apiCommand(
+      [
+        "-X",
+        "POST",
+        "projects/{project}/issues/1/links",
+        "-F",
+        "target_issue_iid=2",
+        "-f",
+        "link_type=relates_to",
+        "-H",
+        "X-Test:1",
+      ],
+      ctx,
+    );
+    const [path, opts] = glApiResultMock.mock.calls[0];
+    expect(path).toBe(`projects/${PID}/issues/1/links`);
+    expect(opts.method).toBe("POST");
+    expect(opts.fields).toEqual(["target_issue_iid=2"]);
+    expect(opts.rawFields).toEqual(["link_type=relates_to"]);
+    expect(opts.headers).toEqual(["X-Test:1"]);
+  });
+
+  it("accepts --method in the equals form", async () => {
+    glApiResultMock.mockResolvedValueOnce(ok({}));
+    await apiCommand(["projects/{project}", "--method=put"], ctx);
+    expect(glApiResultMock.mock.calls[0][1].method).toBe("PUT");
+  });
+
+  it("rejects a positional method that contradicts --method", async () => {
+    await expect(
+      apiCommand(["GET", "projects/{project}", "-X", "POST"], ctx),
+    ).rejects.toThrow("Conflicting methods: GET and --method POST");
+    expect(glApiResultMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unknown flag before any request", async () => {
+    await expect(
+      apiCommand(["projects/{project}", "--input", "-"], ctx),
+    ).rejects.toThrow("Unknown flag for `glab-axi api`: --input");
+    expect(glApiResultMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a parameter passed as a bare positional", async () => {
+    await expect(
+      apiCommand(["projects/{project}/issues", "per_page=1"], ctx),
+    ).rejects.toThrow("Unexpected argument for `glab-axi api`: per_page=1");
+    expect(glApiResultMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a value flag with no value", async () => {
+    await expect(
+      apiCommand(["projects/{project}/issues", "-f"], ctx),
+    ).rejects.toThrow("Missing value for `-f`");
+  });
+
+  it("shows a missing value in the flag's own shape", async () => {
+    await expect(
+      apiCommand(["projects/{project}/issues", "-X"], ctx),
+    ).rejects.toMatchObject({
+      suggestions: ["Pass a value after `-X`, e.g. `-X POST`"],
+    });
+  });
+
+  it("rejects a boolean flag given a value, naming it rather than calling it unknown", async () => {
+    await expect(
+      apiCommand(["projects/{project}/issues", "--paginate=true"], ctx),
+    ).rejects.toThrow("`--paginate` is a boolean flag for `glab-axi api`");
+    expect(glApiResultMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("api :id placeholder", () => {
+  it("fills :id from the resolved project, so -R is honoured", async () => {
+    glApiResultMock.mockResolvedValueOnce(ok({}));
+    await apiCommand(["projects/:id/issues?state=all"], ctx);
+    expect(glApiResultMock.mock.calls[0][0]).toBe(
+      `projects/${PID}/issues?state=all`,
+    );
+  });
+
+  it("leaves a :id that is only part of a segment alone", async () => {
+    glApiResultMock.mockResolvedValueOnce(ok({}));
+    await apiCommand(["projects/{project}/issues/1/notes:idx"], ctx);
+    expect(glApiResultMock.mock.calls[0][0]).toBe(
+      `projects/${PID}/issues/1/notes:idx`,
+    );
+  });
 });
 
 describe("api response cleaning", () => {
@@ -325,7 +415,7 @@ describe("api --jq extraction", () => {
   it("throws a validation error when --jq has no expression", async () => {
     await expect(
       apiCommand(["projects/{project}/x", "--jq"], ctx),
-    ).rejects.toThrow("--jq flag requires an expression");
+    ).rejects.toThrow("Missing value for `--jq` in `glab-axi api`");
     expect(glApiResultMock).not.toHaveBeenCalled();
   });
 

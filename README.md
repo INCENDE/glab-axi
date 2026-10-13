@@ -141,7 +141,7 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 | `upload`  | upload a file and return its embed markdown/url/alt (binary-safe; for embedding evidence in issues and MRs) |
 | `runner`  | list / view (introspect the runners that serve a project; executor type is not exposed by the API) |
 | `search`  | issues / mrs / projects |
-| `api`     | raw GitLab REST passthrough with a `{project}` placeholder |
+| `api`     | raw GitLab REST passthrough with a `{project}` (or `:id`) placeholder |
 | `auth`    | status / git-credential (host-scoped credentials and install introspection - see [Credentials](#credentials)) |
 | `config`  | get (read-only configuration introspection; refuses credential keys) |
 | `setup`   | install agent SessionStart hooks |
@@ -221,6 +221,8 @@ glab-axi api projects/{project} --raw | jq .default_branch
 ```
 
 `--jq <expr>` applies a jq expression (raw output, like `jq -r`) and needs the `jq` binary on `PATH`; `--raw` (alias `--json`) prints the JSON response verbatim and needs nothing. When both are passed, `--jq` wins.
+
+The GitLab CLI's own short flags work too (`-X POST`, `-F key=value`, `-f key=value`, `-H 'Key: value'`), and `:id` fills in like `{project}`, honouring `-R`. Any other flag, or a stray positional after the path, is rejected rather than dropped: a parameter that silently goes missing answers for the wrong query at exit 0.
 
 `mr list` and `mr view` expose the same `--jq`/`--json` flags, operating on GitLab's raw response and bypassing schema flags like `--full`/`--comments`/`--reviews`:
 

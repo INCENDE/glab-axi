@@ -75,6 +75,7 @@ async function cli(...argv: string[]): Promise<{ out: string; code: number }> {
 beforeEach(() => {
   glApiMock.mockReset();
   glApiMock.mockResolvedValue([]);
+  glApiResultMock.mockReset();
 });
 
 // ---------------------------------------------------------------------------
@@ -254,11 +255,22 @@ describe("what the guard must not break", () => {
     );
   });
 
-  it("leaves `api` alone - it is the deliberate raw passthrough", async () => {
-    const { code } = await cli("api", "projects/1", "--zzz");
+  it("leaves `api` to its own parser, which takes the wrapped CLI's short flags", async () => {
+    glApiResultMock.mockResolvedValue({
+      stdout: "{}",
+      stderr: "",
+      exitCode: 0,
+    });
+    const { code } = await cli("api", "projects/1", "-f", "a=b");
     expect(code).toBe(0);
-    // The unknown flag reached the passthrough instead of being rejected.
-    expect(glApiResultMock).toHaveBeenCalled();
+    expect(glApiResultMock.mock.calls[0][1].rawFields).toEqual(["a=b"]);
+  });
+
+  it("still rejects an unknown `api` flag, before any call", async () => {
+    const { out, code } = await cli("api", "projects/1", "--zzz");
+    expect(code).toBe(2);
+    expect(out).toContain("Unknown flag for `glab-axi api`: --zzz");
+    expect(glApiResultMock).not.toHaveBeenCalled();
   });
 
   it("keeps a recognized-but-refused flag on its own refusal, not a generic unknown-flag error", async () => {

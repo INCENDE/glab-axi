@@ -169,8 +169,8 @@ function withRepoContext(
     const { strippedArgs } = parseRepoContextArgs(args);
     // The one place every command routes through, so unknown flags are rejected
     // here rather than in each handler - and before the handler makes any call.
-    // `api` opts out: it is the deliberate raw passthrough, forwarding arbitrary
-    // flags to GitLab, so it has no closed flag set to validate against.
+    // `api` opts out: its method is a positional and it takes the wrapped CLI's
+    // short flags, so `parseApiArgs` in commands/api.ts validates it instead.
     if (command !== undefined && command !== "api") {
       const help = COMMAND_HELP[command];
       if (help !== undefined) {

@@ -2,7 +2,7 @@ import { encode } from "@toon-format/toon";
 import { glApiResult, projectId, errorBody, type Json } from "../gl.js";
 import { AxiError, mapGlError } from "../errors.js";
 import type { RepoContext } from "../context.js";
-import { getAllFlags, getFlag, hasFlag } from "../args.js";
+import { hasFlag } from "../args.js";
 import { applyJq } from "../machine.js";
 import { cleanBody } from "../body.js";
 
@@ -12,25 +12,111 @@ import { cleanBody } from "../body.js";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
 
-/** Flags that consume a following value token (when not in --flag=value form). */
-const VALUE_FLAGS = new Set(["--field", "--raw-field", "--header", "--jq"]);
+type ValueKind = "field" | "rawField" | "header" | "method" | "jq";
 
 /**
- * Derive the positional args (method/path), skipping flags and the value tokens
- * they consume. Without this, a flag value like `state=opened` (from
- * `--field state=opened`) survives as a non-`-` token and is misread as the path.
+ * Flags that take a value, keyed by every spelling accepted, including the
+ * wrapped CLI's own short forms. Agents type those from habit (`-X POST`,
+ * `-f key=value`), and before these were read they fell through as positionals:
+ * the request went out without its parameters and answered at exit 0.
  */
-function extractPositionals(args: string[]): string[] {
-  const positionals: string[] = [];
+const VALUE_FLAGS: Record<string, ValueKind> = {
+  "--field": "field",
+  "-F": "field",
+  "--raw-field": "rawField",
+  "-f": "rawField",
+  "--header": "header",
+  "-H": "header",
+  "--method": "method",
+  "-X": "method",
+  "--jq": "jq",
+};
+
+/** What a missing value looks like, for the error that asks for it. */
+const VALUE_EXAMPLES: Record<ValueKind, string> = {
+  field: "key=value",
+  rawField: "key=value",
+  header: "'Key: value'",
+  method: "POST",
+  jq: "'.state'",
+};
+
+const BOOL_FLAGS = new Set(["--paginate", "--raw", "--json"]);
+
+interface ApiArgs {
+  positionals: string[];
+  fields: string[];
+  rawFields: string[];
+  headers: string[];
+  methodFlag?: string;
+  jqExpr?: string;
+  paginate: boolean;
+  raw: boolean;
+}
+
+/**
+ * Read every token of an `api` call, rejecting any flag or extra positional
+ * this command does not know. `api` skips the shared help-driven flag check
+ * because its method is a positional, so it owns that check here: a dropped
+ * flag is the AXI clause 6 failure, and a raw passthrough is where an agent is
+ * most likely to type one.
+ */
+function parseApiArgs(args: string[]): ApiArgs {
+  const out: ApiArgs = {
+    positionals: [],
+    fields: [],
+    rawFields: [],
+    headers: [],
+    paginate: false,
+    raw: false,
+  };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg.startsWith("-")) {
-      if (VALUE_FLAGS.has(arg)) i++;
+    if (!arg.startsWith("-")) {
+      out.positionals.push(arg);
       continue;
     }
-    positionals.push(arg);
+    const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    if (BOOL_FLAGS.has(name)) {
+      if (eq !== -1) {
+        throw new AxiError(
+          `\`${name}\` is a boolean flag for \`glab-axi api\` and cannot take a value with \`=\``,
+          "VALIDATION_ERROR",
+          [`Pass \`${name}\` on its own`],
+        );
+      }
+      if (name === "--paginate") out.paginate = true;
+      else out.raw = true;
+      continue;
+    }
+    const kind = VALUE_FLAGS[name];
+    if (kind === undefined) {
+      throw new AxiError(
+        `Unknown flag for \`glab-axi api\`: ${name}`,
+        "VALIDATION_ERROR",
+        [
+          "Valid flags for `glab-axi api`: --field/-F, --raw-field/-f, --header/-H, --method/-X, --paginate, --jq, --raw/--json",
+        ],
+      );
+    }
+    const value = eq === -1 ? args[++i] : arg.slice(eq + 1);
+    if (value === undefined || value === "") {
+      throw new AxiError(
+        `Missing value for \`${name}\` in \`glab-axi api\``,
+        "VALIDATION_ERROR",
+        [
+          `Pass a value after \`${name}\`, e.g. \`${name} ${VALUE_EXAMPLES[kind]}\``,
+        ],
+      );
+    }
+    if (kind === "field") out.fields.push(value);
+    else if (kind === "rawField") out.rawFields.push(value);
+    else if (kind === "header") out.headers.push(value);
+    else if (kind === "jq") out.jqExpr = value;
+    else out.methodFlag = value.toUpperCase();
   }
-  return positionals;
+  return out;
 }
 
 /** GitLab-noisy keys that bloat output without helping an agent reason. */
@@ -65,14 +151,18 @@ methods[6]:
   GET (default), POST, PUT, PATCH, DELETE, HEAD
 path:
   Use the {project} placeholder for the current project; it is replaced with the
-  URL-encoded project id, e.g. projects/{project}/members → projects/group%2Fproject/members
+  URL-encoded project id, e.g. projects/{project}/members → projects/group%2Fproject/members.
+  :id is accepted as an alias for {project}.
 flags:
-  --field <k=v>      typed parameter (numbers/bools/null inferred), repeatable
-  --raw-field <k=v>  raw string parameter, repeatable
-  --header <k:v>     extra HTTP header, repeatable
-  --paginate         follow pagination and aggregate all pages
-  --jq <expr>        extract a value from the raw JSON via jq (-r); takes precedence over --raw
-  --raw, --json      print the raw JSON response verbatim instead of TOON
+  --field/-F <k=v>      typed parameter (numbers/bools/null inferred), repeatable
+  --raw-field/-f <k=v>  raw string parameter, repeatable
+  --header/-H <k:v>     extra HTTP header, repeatable
+  --method/-X <method>  HTTP method, as an alternative to the positional
+  --paginate            follow pagination and aggregate all pages
+  --jq <expr>           extract a value from the raw JSON via jq (-r); takes precedence over --raw
+  --raw, --json         print the raw JSON response verbatim instead of TOON
+notes:
+  Any other flag, or a second positional after the path, is rejected rather than dropped: a parameter that silently goes missing answers for the wrong query.
 examples:
   glab-axi api projects/{project}/members
   glab-axi api GET projects/{project}/merge_requests --field state=opened
@@ -128,28 +218,56 @@ function stripNoisyFields(obj: Json, depth = 0): Json {
 // Command
 // ---------------------------------------------------------------------------
 
-function parseMethodAndPath(positionals: string[]): {
+function parseMethodAndPath(
+  positionals: string[],
+  methodFlag: string | undefined,
+): {
   method: string;
   path: string;
 } {
+  const rest = [...positionals];
+  const positionalMethod =
+    rest.length > 0 && METHODS.includes(rest[0].toUpperCase())
+      ? rest.shift()!.toUpperCase()
+      : undefined;
+  if (methodFlag !== undefined && !METHODS.includes(methodFlag)) {
+    throw new AxiError(
+      `Unknown HTTP method: ${methodFlag}`,
+      "VALIDATION_ERROR",
+      [`Use one of ${METHODS.join(", ")}`],
+    );
+  }
   if (
-    positionals.length >= 2 &&
-    METHODS.includes(positionals[0].toUpperCase())
+    positionalMethod !== undefined &&
+    methodFlag !== undefined &&
+    positionalMethod !== methodFlag
   ) {
-    return { method: positionals[0].toUpperCase(), path: positionals[1] };
+    throw new AxiError(
+      `Conflicting methods: ${positionalMethod} and --method ${methodFlag}`,
+      "VALIDATION_ERROR",
+      ["Name the method once, as a positional or with --method"],
+    );
   }
   // A lone recognized HTTP method with no path (e.g. `api POST`) is a usage
   // error, not a GET request to a path literally named "POST".
-  if (
-    positionals.length === 1 &&
-    METHODS.includes(positionals[0].toUpperCase())
-  ) {
+  if (rest.length === 0) {
     throw new AxiError(
       "API path is required: glab-axi api [<method>] <path>",
       "VALIDATION_ERROR",
     );
   }
-  return { method: "GET", path: positionals[0] };
+  // A stray positional is almost always a parameter typed without its flag;
+  // sending the request without it would answer at exit 0 for the wrong query.
+  if (rest.length > 1) {
+    throw new AxiError(
+      `Unexpected argument for \`glab-axi api\`: ${rest[1]}`,
+      "VALIDATION_ERROR",
+      [
+        "Pass request parameters with `--field k=v` (typed) or `--raw-field k=v` (string), or in the path's query string",
+      ],
+    );
+  }
+  return { method: positionalMethod ?? methodFlag ?? "GET", path: rest[0] };
 }
 
 export async function apiCommand(
@@ -160,30 +278,19 @@ export async function apiCommand(
     return API_HELP;
   }
 
-  const paginate = hasFlag(args, "--paginate");
-  const fields = getAllFlags(args, "--field");
-  const rawFields = getAllFlags(args, "--raw-field");
-  const headers = getAllFlags(args, "--header");
-  const raw = hasFlag(args, "--raw") || hasFlag(args, "--json");
-  const hasJq = args.some((a) => a === "--jq" || a.startsWith("--jq="));
-  const jqExpr = hasJq ? getFlag(args, "--jq") : undefined;
-  if (hasJq && !jqExpr) {
-    throw new AxiError(
-      "The --jq flag requires an expression, e.g. --jq '.state'",
-      "VALIDATION_ERROR",
-    );
-  }
+  const flags = parseApiArgs(args);
+  const { fields, rawFields, headers, paginate, raw, jqExpr } = flags;
 
-  const positionals = extractPositionals(args);
-  if (positionals.length === 0) {
-    throw new AxiError(
-      "API path is required: glab-axi api [<method>] <path>",
-      "VALIDATION_ERROR",
-    );
-  }
-
-  const { method, path: rawPath } = parseMethodAndPath(positionals);
-  const path = rawPath.replace(/\{project\}/g, projectId(ctx));
+  const { method, path: rawPath } = parseMethodAndPath(
+    flags.positionals,
+    flags.methodFlag,
+  );
+  // `:id` is the wrapped CLI's own spelling of the placeholder. Left for it to
+  // fill, it would name the current directory's project and ignore -R. With no
+  // project resolved, both placeholders go through as typed.
+  const path = ctx?.project
+    ? rawPath.replace(/\{project\}|(?<=^|\/):id(?=\/|\?|$)/g, projectId(ctx))
+    : rawPath;
 
   const result = await glApiResult(path, {
     method,
