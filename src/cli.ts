@@ -24,6 +24,7 @@ import { configCommand, CONFIG_HELP } from "./commands/config.js";
 import { uploadCommand, UPLOAD_HELP } from "./commands/upload.js";
 import { snippetCommand, SNIPPET_HELP } from "./commands/snippet.js";
 import { runnerCommand, RUNNER_HELP } from "./commands/runner.js";
+import { activityCommand, ACTIVITY_HELP } from "./commands/activity.js";
 import { epicCommand, EPIC_HELP } from "./commands/epic.js";
 
 export const DESCRIPTION =
@@ -32,11 +33,11 @@ export const DESCRIPTION =
 export const VERSION = readPackageVersion();
 
 export const TOP_HELP = `usage: glab-axi [command] [args] [flags]
-commands[19]:
-  (none)=dashboard, issue, mr, epic, ci, project, repo, label, variable, secret, release, snippet, upload, runner, search, api, auth, config, setup
+commands[20]:
+  (none)=dashboard, issue, mr, epic, ci, project, repo, label, variable, secret, release, snippet, upload, runner, search, activity, api, auth, config, setup
 flags[5]:
   -R/--repo <[host/]group/project> (after command), accepts space or equals form
-  --group <group[/subgroup]> (after command) scopes issue list, mr list, project list, search, and epic to a group; cannot be combined with -R
+  --group <group[/subgroup]> (after command) scopes issue list, mr list, project list, search, activity, and epic to a group; cannot be combined with -R
   --host <host> (after command) targets a self-hosted instance for host-level ops (search, project list, api user) - the flag form of GITLAB_HOST
   --help, -v/-V/--version
 notes:
@@ -46,6 +47,7 @@ notes:
 examples:
   glab-axi
   glab-axi issue list --state opened
+  glab-axi activity --since 2026-08-01 --until 2026-08-31 --tz +08:00
   glab-axi issue list --group my-org/platform
   glab-axi epic list --group my-org/platform
   glab-axi mr view 42 --full
@@ -79,6 +81,7 @@ const COMMAND_HELP: Record<string, string> = {
   upload: UPLOAD_HELP,
   snippet: SNIPPET_HELP,
   runner: RUNNER_HELP,
+  activity: ACTIVITY_HELP,
   epic: EPIC_HELP,
   setup: SETUP_HELP,
 };
@@ -102,6 +105,7 @@ const RAW_COMMANDS: Record<string, Cmd> = {
   upload: uploadCommand,
   snippet: snippetCommand,
   runner: runnerCommand,
+  activity: activityCommand,
   epic: epicCommand,
 };
 

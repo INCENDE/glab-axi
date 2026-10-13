@@ -117,6 +117,7 @@ glab-axi issue links 12
 glab-axi mr view 42 --full
 glab-axi mr view 42 --reviews
 glab-axi mr diff 42
+glab-axi activity --since 2026-08-01 --until 2026-08-31 --tz +08:00
 glab-axi epic list --group my-org/platform
 glab-axi ci status --branch main
 glab-axi ci log 46450 --full
@@ -132,6 +133,7 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 | `issue`   | list / view / links / create / edit / close / reopen / comment (`list` takes `--since`/`--until`/`--tz` and `--group`, and pages past 100 rows) |
 | `mr`      | list / view / create / update / merge / approve / unapprove / checks / diff / comment (by IID; `view`, `merge`, `checks`, and `diff` also take a full MR URL). `checks` and `view --reviews` report whether a red pipeline actually blocks merge; `create --approvals-required <n>` sets the MR's approval rule at creation |
 | `epic`    | list / view (group-scoped; always takes `--group`; requires GitLab Premium) |
+| `activity`| one-call digest of a date window: merged and open MRs, issues created / closed / touched, releases, tags (see [Group scope and activity digests](#group-scope-and-activity-digests)) |
 | `ci`      | list / view / status / jobs / watch / log / lint / run / retry / cancel (pipelines; `watch` blocks until a pipeline finishes and exits non-zero if it did not succeed; `lint` validates a `.gitlab-ci.yml` and exits non-zero when invalid) |
 | `project` | view / list / create / delete (`delete` names its target and requires `--yes`) |
 | `repo`    | create-file / create-branch (writes the project's git contents) |
@@ -178,11 +180,22 @@ GITLAB_HOST=gitlab.example.com glab-axi mr list
 glab-axi search projects backend --host gitlab.example.com
 ```
 
-### Group scope
+### Group scope and activity digests
 
-`--group <group[/subgroup]>`, placed after the command, scopes `issue list`, `mr list`, `project list`, `search`, and `epic` to a whole group (subgroups included). It cannot be combined with `-R`: two scopes have no defined precedence, so the pair is a `VALIDATION_ERROR`. The host comes from `--host`, `GITLAB_HOST`, or the current directory's GitLab remote, in that order. A single-project command given only `--group` fails loud and names the `-R` it needs rather than picking a project.
+`--group <group[/subgroup]>`, placed after the command, scopes `issue list`, `mr list`, `project list`, `search`, `activity`, and `epic` to a whole group (subgroups included). It cannot be combined with `-R`: two scopes have no defined precedence, so the pair is a `VALIDATION_ERROR`. The host comes from `--host`, `GITLAB_HOST`, or the current directory's GitLab remote, in that order. A single-project command given only `--group` fails loud and names the `-R` it needs rather than picking a project.
 
 `epic` is group-level only. `epic list --group <g> [--state opened|closed|all] [--label] [--search]` and `epic view <iid> --group <g> [--comments] [--issues] [--full]` address epics by their group-scoped IID. Epics are a GitLab Premium feature: a 403 or 404 on an epic path is reported with that hint rather than as an opaque failure.
+
+`activity` replaces the hand-written "paginate five endpoints and filter each on the right timestamp" recipe that progress reports and changelogs usually spell out in prose:
+
+```sh
+glab-axi activity --since 2026-08-01 --until 2026-08-31 --tz +08:00
+glab-axi activity --since 2026-08-01 --group my-org/platform --sections merged_mrs,releases
+```
+
+It renders one block per section - `merged_mrs`, `open_mrs`, `issues_created`, `issues_closed`, `issues_touched`, `releases`, `tags` - each with its own count line, and states the resolved `window:` so the range can be audited. Every section is re-checked client-side on the timestamp that defines it (`merged_at`, `created_at`, `closed_at`, `released_at`): GitLab's `updated_after` only narrows the fetch, and a rebase or a label pass bumps `updated_at` without being work. `issues_touched` excludes issues already listed as created or closed, and folds a burst of issues updated within seconds of each other (a bulk relabel or milestone pass) into a single `bulk_update` row with a count instead of listing each one. Authors are omitted by default; ask for them with `--fields author`. An empty section says so explicitly, and any page failing aborts the whole command - a partial digest that reads as a quiet period is worse than an error.
+
+Dates are `YYYY-MM-DD` (expanded to inclusive whole days in `--tz`, defaulting to the machine's offset) or a full ISO 8601 timestamp passed through unchanged. `issue list` and `mr list` accept the same `--since`/`--until`/`--tz` flags, and a `--limit` above 100 pages transparently (`count: 200 of 229 total`).
 
 ### Projects and their repositories
 

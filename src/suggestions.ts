@@ -60,7 +60,23 @@ const table: Entry[] = [
   {
     match: (c) => c.domain === "home",
     lines: () => [
-      "Run `glab-axi <command> <subcommand>` — commands: issue, mr, epic, ci, project, repo, label, variable, secret, release, snippet, upload, runner, search, api, auth",
+      "Run `glab-axi <command> <subcommand>` — commands: issue, mr, epic, ci, project, repo, label, variable, secret, release, snippet, upload, runner, search, activity, api, auth",
+    ],
+  },
+
+  // ---- activity ----
+  {
+    match: (c) => c.domain === "activity" && c.isEmpty === true,
+    lines: (c) => [
+      `Run \`glab-axi activity --since <earlier date>${repoFlag(c)}\` to widen the window`,
+      `Run \`glab-axi mr list --state all${repoFlag(c)}\` to see recent merge requests regardless of date`,
+    ],
+  },
+  {
+    match: (c) => c.domain === "activity",
+    lines: (c) => [
+      `Run \`glab-axi mr view <iid>${repoFlag(c)}\` or \`glab-axi issue view <iid>${repoFlag(c)}\` to read one item`,
+      "Narrow with --sections merged_mrs,releases; add --fields author,url for people and links",
     ],
   },
 
