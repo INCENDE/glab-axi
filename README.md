@@ -132,7 +132,7 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 | Command   | What it does |
 |-----------|--------------|
 | (none)    | Dashboard of the current project |
-| `issue`   | list / view / links / create / edit / close / reopen / comment (`list` takes `--since`/`--until`/`--tz` and `--group`, and pages past 100 rows; `view --full` lists the MRs that mention or close it) |
+| `issue`   | list / view / links / link / create / edit / close / reopen / comment (`list` takes `--since`/`--until`/`--tz` and `--group`, and pages past 100 rows; `view --full` lists the MRs that mention or close it; `link` relates two issues idempotently) |
 | `mr`      | list / view / create / update / merge / approve / unapprove / checks / diff / comment / threads / resolve / unresolve (by IID; `view`, `merge`, `checks`, and `diff` also take a full MR URL). `checks` and `view --reviews` report whether a red pipeline actually blocks merge; `comment --file --line` posts an inline diff thread; `create --approvals-required <n>` sets the MR's approval rule at creation; `merge` follows the MR's own squash setting and waits out GitLab's mergeability check |
 | `epic`    | list / view (group-scoped; always takes `--group`; requires GitLab Premium) |
 | `activity`| one-call digest of a date window: merged and open MRs, issues created / closed / touched, releases, tags (see [Group scope and activity digests](#group-scope-and-activity-digests)) |

@@ -158,6 +158,12 @@ const table: Entry[] = [
     ],
   },
   {
+    match: (c) => c.domain === "issue" && c.action === "link",
+    lines: (c) => [
+      `Run \`glab-axi issue links ${c.id}${repoFlag(c)}\` to see all of its links`,
+    ],
+  },
+  {
     match: (c) => c.domain === "issue" && c.action === "create",
     lines: (c) => [
       `Run \`glab-axi issue view ${c.id}${repoFlag(c)}\` to see the full issue`,

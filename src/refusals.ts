@@ -74,7 +74,7 @@ const REFUSALS: Record<string, Record<string, Refusal>> = {
         "GitLab has no sub-issue concept - issues are related through typed links (relates_to, blocks), not a parent/child hierarchy",
       help: [
         "Run `glab-axi issue links <iid>` to see an issue's linked issues",
-        'Run `glab-axi api POST "projects/{project}/issues/<iid>/links" --raw-field target_project_id=<id> --raw-field target_issue_iid=<iid>` to link two issues',
+        "Run `glab-axi issue link <iid> <target-iid>` to link two issues",
       ],
     },
     pin: {

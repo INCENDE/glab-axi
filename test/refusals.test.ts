@@ -13,6 +13,7 @@ const IMPLEMENTED: Record<string, string[]> = {
     "list",
     "view",
     "links",
+    "link",
     "create",
     "edit",
     "update",

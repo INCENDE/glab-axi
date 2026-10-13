@@ -356,6 +356,90 @@ describe("issue create", () => {
   });
 });
 
+describe("issue link", () => {
+  function linked(type: string, full: string) {
+    return {
+      iid: 17,
+      link_type: type,
+      issue_link_id: 99,
+      references: { full },
+    };
+  }
+
+  it("POSTs a link in the same project and reports the server's answer", async () => {
+    glApiMock.mockResolvedValueOnce([]); // existing links
+    glApiMock.mockResolvedValueOnce({
+      source_issue: { iid: 42 },
+      target_issue: { iid: 17, references: { full: "group/project#17" } },
+      link_type: "blocks",
+    });
+    const out = await issueCommand(
+      ["link", "42", "17", "--type", "blocks"],
+      ctx,
+    );
+    // The links endpoint is not paginated: one plain GET reads them all.
+    expect(glApiMock.mock.calls[0][0]).toBe(`projects/${PID}/issues/42/links`);
+    const call = glApiMock.mock.calls[1];
+    expect(call[0]).toBe(`projects/${PID}/issues/42/links`);
+    expect(call[1].method).toBe("POST");
+    expect(call[1].rawFields).toEqual([
+      "target_project_id=group/project",
+      "target_issue_iid=17",
+      "link_type=blocks",
+    ]);
+    expect(out).toContain("target: group/project#17");
+    expect(out).toContain("relation: blocks");
+  });
+
+  it("links to an issue in another project named as path#iid", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    glApiMock.mockResolvedValueOnce({ link_type: "relates_to" });
+    await issueCommand(["link", "42", "other/app#5"], ctx);
+    expect(glApiMock.mock.calls[1][1].rawFields).toEqual([
+      "target_project_id=other/app",
+      "target_issue_iid=5",
+      "link_type=relates_to",
+    ]);
+  });
+
+  it("reads #iid as an issue in this project", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    glApiMock.mockResolvedValueOnce({ link_type: "relates_to" });
+    await issueCommand(["link", "42", "#17"], ctx);
+    expect(glApiMock.mock.calls[1][1].rawFields[0]).toBe(
+      "target_project_id=group/project",
+    );
+  });
+
+  it("is a no-op when the same link already exists", async () => {
+    glApiMock.mockResolvedValueOnce([linked("relates_to", "Group/Project#17")]);
+    const out = await issueCommand(["link", "42", "17"], ctx);
+    expect(out).toContain("already: true");
+    expect(glApiMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to change the type of an existing link", async () => {
+    glApiMock.mockResolvedValueOnce([linked("relates_to", "group/project#17")]);
+    await expect(
+      issueCommand(["link", "42", "17", "--type", "blocks"], ctx),
+    ).rejects.toThrow("already linked to group/project#17 as relates_to");
+    expect(glApiMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects an unknown --type before any call", async () => {
+    await expect(
+      issueCommand(["link", "42", "17", "--type", "duplicates"], ctx),
+    ).rejects.toThrow("--type must be one of");
+    expect(glApiMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a target that is not an iid or path#iid", async () => {
+    await expect(issueCommand(["link", "42", "#x"], ctx)).rejects.toThrow(
+      "Invalid link target: #x",
+    );
+  });
+});
+
 describe("issue edit", () => {
   it("PUTs changed fields", async () => {
     glApiMock.mockResolvedValueOnce(issue({ title: "New title" }));

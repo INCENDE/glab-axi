@@ -11,9 +11,15 @@ import { AxiError } from "../errors.js";
 import type { RepoContext } from "../context.js";
 import { DESCRIPTION_FLAGS, takeBody, truncateBody } from "../body.js";
 import { formatCountLine } from "../format.js";
-import { getSuggestions } from "../suggestions.js";
+import { getSuggestions, repoFlag } from "../suggestions.js";
 import { refuseSubcommand } from "../refusals.js";
-import { takeFlag, takeBoolFlag, takeNumber, parseLimit } from "../args.js";
+import {
+  takeFlag,
+  takeBoolFlag,
+  takeNumber,
+  parseLimit,
+  getPositional,
+} from "../args.js";
 import { parseFields, type FieldSpec } from "../fields.js";
 import { takeMachineFlags, machineOutput } from "../machine.js";
 import { linkedRows } from "../refs.js";
@@ -149,14 +155,16 @@ function viewSchema(full: boolean, includeComments: boolean): FieldDef[] {
 // ---------------------------------------------------------------------------
 
 export const ISSUE_HELP = `usage: glab-axi issue <subcommand> [flags]
-subcommands[8]:
-  list, view <iid>, links <iid>, create, edit <iid>, close <iid>, reopen <iid>, comment <iid>
+subcommands[9]:
+  list, view <iid>, links <iid>, link <iid> <target>, create, edit <iid>, close <iid>, reopen <iid>, comment <iid>
 flags{list}:
   --state <open|closed|all>, --label, --author <user|@me>, --assignee <user|@me>, --milestone <name>, --since <date>, --until <date>, --tz <+HH:MM>, --limit <n> (default 30), --fields <a,b,c>
 flags{view}:
   --comments! (include discussion notes), --full! (full body, plus the merge requests that mention or close it), --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON)
 flags{links}:
   --limit <n> (default 30) - lists related/blocking/blocked-by issues with their relation, iid, title, state
+flags{link}:
+  --type <relates_to|blocks|is_blocked_by> (default relates_to); <target> is an iid in this project, or group/project#iid in another
 flags{create}:
   --title <text> (required), --body <text> or --body-file <path> (aliases --description, --description-file), --label <a,b>, --assignee <user>, --milestone <name>, --confidential!
 flags{edit,update}:
@@ -172,12 +180,15 @@ notes:
   @me in a user flag names the authenticated user.
   --limit above 100 pages transparently; GitLab caps a single page at 100.
   --group <group[/subgroup]> lists across every project in the group; view/edit/close still need a project.
+  link is idempotent: a link that already exists with the same type reports already: true; one with another type is refused rather than changed.
 examples:
   glab-axi issue list --state opened --label bug
   glab-axi issue list --group my-org/platform --since 2026-08-01 --limit 200
   glab-axi issue view 42 --comments
   glab-axi issue view 42 --jq .description
   glab-axi issue links 42
+  glab-axi issue link 42 17 --type blocks
+  glab-axi issue link 42 my-group/other-project#5
   glab-axi issue create --title "Fix X" --body-file ./desc.md
   glab-axi issue close 42
   glab-axi issue edit 42 --assignee alice`;
@@ -316,6 +327,94 @@ async function issueLinks(args: string[], ctx?: RepoContext): Promise<string> {
   return renderOutput([
     formatCountLine({ count: items.length, limit, totalCount }),
     renderList("linked_issues", items, linksSchema),
+    help,
+  ]);
+}
+
+const LINK_TYPES = new Set(["relates_to", "blocks", "is_blocked_by"]);
+
+/** `<iid>` or `group/project#<iid>`: the project (if named) and the iid. */
+function parseIssueTarget(raw: string | undefined): {
+  project?: string;
+  iid: number;
+} {
+  const m = raw?.match(/^(?:(.*)#)?(\d+)$/);
+  if (!m) {
+    throw new AxiError(
+      `Invalid link target: ${raw ?? "(missing)"}`,
+      "VALIDATION_ERROR",
+      [
+        "Pass the target as an iid in this project (`17`) or as `group/project#17`",
+      ],
+    );
+  }
+  return { project: m[1] || undefined, iid: Number(m[2]) };
+}
+
+async function issueLink(args: string[], ctx?: RepoContext): Promise<string> {
+  const type = takeFlag(args, "--type") ?? "relates_to";
+  if (!LINK_TYPES.has(type)) {
+    throw new AxiError(
+      `--type must be one of: ${[...LINK_TYPES].join(", ")}`,
+      "VALIDATION_ERROR",
+    );
+  }
+  const iid = takeNumber(args, "issue");
+  const target = parseIssueTarget(getPositional(args, 0));
+  const targetProject = target.project ?? ctx?.project ?? "";
+  const targetRef = `${targetProject}#${target.iid}`;
+  const help = renderHelp(
+    getSuggestions({ domain: "issue", action: "link", id: iid, repo: ctx }),
+  );
+
+  // Idempotent: an existing link to the same issue is either already what was
+  // asked for, or a different relation this verb will not silently rewrite.
+  // The endpoint is not paginated, so one GET returns every link.
+  const links = await glApi<Json[]>(issuePath(ctx, iid, "/links"), { ctx });
+  const existing = (links ?? []).find(
+    (l) =>
+      String(l?.references?.full ?? "").toLowerCase() ===
+      targetRef.toLowerCase(),
+  );
+  if (existing) {
+    if (existing.link_type === type) {
+      return renderOutput([
+        renderDetail(
+          "link",
+          { iid, target: targetRef, relation: type, already: true },
+          [field("iid"), field("target"), field("relation"), field("already")],
+        ),
+        help,
+      ]);
+    }
+    throw new AxiError(
+      `Issue ${iid} is already linked to ${targetRef} as ${existing.link_type}`,
+      "CONFLICT",
+      [
+        `Remove the existing link with \`glab-axi api DELETE "projects/{project}/issues/${iid}/links/${existing.issue_link_id}"${repoFlag({ domain: "issue", action: "link", repo: ctx })}\`, then link again`,
+      ],
+    );
+  }
+
+  const link = await glApi<Json>(issuePath(ctx, iid, "/links"), {
+    method: "POST",
+    rawFields: [
+      `target_project_id=${targetProject}`,
+      `target_issue_iid=${target.iid}`,
+      `link_type=${type}`,
+    ],
+    ctx,
+  });
+  return renderOutput([
+    renderDetail(
+      "linked",
+      {
+        iid: link?.source_issue?.iid ?? iid,
+        target: link?.target_issue?.references?.full ?? targetRef,
+        relation: link?.link_type ?? null,
+      },
+      [field("iid"), field("target"), field("relation")],
+    ),
     help,
   ]);
 }
@@ -526,6 +625,8 @@ export async function issueCommand(
       return issueView(rest, ctx);
     case "links":
       return issueLinks(rest, ctx);
+    case "link":
+      return issueLink(rest, ctx);
     case "create":
       return issueCreate(rest, ctx);
     case "edit":
