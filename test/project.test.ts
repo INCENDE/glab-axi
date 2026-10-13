@@ -97,6 +97,32 @@ describe("project view", () => {
     expect(out).toContain("https://gitlab.example.com/group/project");
   });
 
+  it("shows the numeric id and the merge settings", async () => {
+    glApiMock.mockResolvedValueOnce(
+      project({
+        id: 62,
+        merge_method: "ff",
+        squash_option: "default_on",
+        only_allow_merge_if_pipeline_succeeds: true,
+        only_allow_merge_if_all_discussions_are_resolved: false,
+        remove_source_branch_after_merge: true,
+      }),
+    );
+    const out = await projectCommand(["view"], ctx);
+    expect(out).toContain("id: 62");
+    expect(out).toContain("method: ff");
+    expect(out).toContain("squash: default_on");
+    expect(out).toContain("pipeline_must_succeed: yes");
+    expect(out).toContain("threads_must_resolve: no");
+    expect(out).toContain("delete_source_branch: yes");
+  });
+
+  it("never reads an omitted merge setting as no", async () => {
+    glApiMock.mockResolvedValueOnce(project());
+    const out = await projectCommand(["view"], ctx);
+    expect(out).toContain("pipeline_must_succeed: not reported");
+  });
+
   it("includes project suggestions (issues/mr)", async () => {
     glApiMock.mockResolvedValueOnce(project());
     const out = await projectCommand(["view"], ctx);

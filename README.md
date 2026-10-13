@@ -137,7 +137,7 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 | `epic`    | list / view (group-scoped; always takes `--group`; requires GitLab Premium) |
 | `activity`| one-call digest of a date window: merged and open MRs, issues created / closed / touched, releases, tags (see [Group scope and activity digests](#group-scope-and-activity-digests)) |
 | `ci`      | list / view / status / jobs / job / play / watch / log / lint / run / retry / cancel (pipelines and their jobs; `watch` blocks until a pipeline, or with `--job` one job, finishes and exits non-zero if it did not succeed; `play` starts a manual job idempotently; `lint` validates a `.gitlab-ci.yml` and exits non-zero when invalid) |
-| `project` | view / list / create / delete (`delete` names its target and requires `--yes`) |
+| `project` | view / list / create / delete (`view` includes the numeric id and the merge settings; `delete` names its target and requires `--yes`) |
 | `repo`    | commits / file / compare (read the project's git contents without cloning) / create-file / create-branch (write them) |
 | `label`   | list / create / edit / delete |
 | `variable`| list / get / set / delete (plain, unmasked CI/CD variables) |

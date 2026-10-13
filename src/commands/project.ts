@@ -16,6 +16,7 @@ import { takeFlag, takeBoolFlag, getPositional, parseLimit } from "../args.js";
 import {
   field,
   lower,
+  custom,
   relativeTime,
   renderList,
   renderDetail,
@@ -28,7 +29,18 @@ import {
 // Schemas
 // ---------------------------------------------------------------------------
 
+/**
+ * A merge setting as GitLab reported it. A project read with too little access
+ * omits these, and an omitted setting must not read as "no".
+ */
+function setting(value: unknown): string {
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (typeof value === "string" && value !== "") return value;
+  return "not reported";
+}
+
 const viewSchema: FieldDef[] = [
+  field("id"),
   field("path_with_namespace", "project"),
   field("description"),
   field("default_branch"),
@@ -38,6 +50,15 @@ const viewSchema: FieldDef[] = [
   field("open_issues_count", "open_issues"),
   relativeTime("last_activity_at", "last_activity"),
   field("web_url", "url"),
+  custom("merge", (p) => ({
+    method: setting(p.merge_method),
+    squash: setting(p.squash_option),
+    pipeline_must_succeed: setting(p.only_allow_merge_if_pipeline_succeeds),
+    threads_must_resolve: setting(
+      p.only_allow_merge_if_all_discussions_are_resolved,
+    ),
+    delete_source_branch: setting(p.remove_source_branch_after_merge),
+  })),
 ];
 
 const listSchema: FieldDef[] = [
@@ -55,7 +76,7 @@ export const PROJECT_HELP = `usage: glab-axi project <subcommand> [flags]
 subcommands[4]:
   view, list, create <[namespace/]name>, delete <id|[host/]group/project>
 flags{view}:
-  (none — addresses the resolved project)
+  (none) - addresses the resolved project; shows its numeric id and its merge settings: method, squash option, whether a pipeline must pass and threads must resolve, and whether the source branch is deleted
 flags{list}:
   --search <q>, --limit <n> (default 30); with --group <path>, lists the group's projects (subgroups included)
 flags{create}:
