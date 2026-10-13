@@ -18,6 +18,7 @@ import { resolveMrPipeline, fetchJobs, renderSummary } from "./ci.js";
 import { takeBody, truncateBody } from "../body.js";
 import { formatCountLine } from "../format.js";
 import { listUpTo } from "../paging.js";
+import { parseOpenWindow } from "../dates.js";
 import { getSuggestions, repoFlag } from "../suggestions.js";
 import { refuseSubcommand } from "../refusals.js";
 import { takeFlag, takeBoolFlag, takeNumber, parseLimit } from "../args.js";
@@ -365,7 +366,7 @@ export const MR_HELP = `usage: glab-axi mr <subcommand> [flags]
 subcommands[10]:
   list, view <iid|url>, create, update <iid>, merge <iid|url>, approve <iid>, unapprove <iid>, checks <iid|url>, diff <iid|url>, comment <iid>
 flags{list}:
-  --state <opened|closed|merged|all>, --source-branch/--head <b>, --target-branch/--base <b>, --label, --author <user|@me>, --assignee <user|@me>, --reviewer <user|@me>, --milestone <name>, --draft!, --limit <n> (default 30), --fields <a,b,c>, --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON)
+  --state <opened|closed|merged|all>, --source-branch/--head <b>, --target-branch/--base <b>, --label, --author <user|@me>, --assignee <user|@me>, --reviewer <user|@me>, --milestone <name>, --draft!, --since <date>, --until <date>, --tz <+HH:MM>, --limit <n> (default 30), --fields <a,b,c>, --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON)
 flags{view}:
   --comments! (include discussion notes), --reviews! (approvals + thread resolution + whether a red pipeline blocks merge), --full! (head SHA, merge status, pipeline, full body), --json!/--raw! (raw JSON), --jq <expr> (jq filter over raw JSON); accepts an MR URL in place of the iid
 flags{diff}:
@@ -423,6 +424,11 @@ async function mrList(args: string[], ctx?: RepoContext): Promise<string> {
   const milestone = takeFlag(args, "--milestone");
   const draft = takeBoolFlag(args, "--draft");
   const limit = parseLimit(takeFlag(args, "--limit"), 30);
+  const window = parseOpenWindow(
+    takeFlag(args, "--since"),
+    takeFlag(args, "--until"),
+    takeFlag(args, "--tz"),
+  );
 
   const params = new URLSearchParams();
   if (state !== "all") params.set("state", state);
@@ -434,6 +440,8 @@ async function mrList(args: string[], ctx?: RepoContext): Promise<string> {
   if (reviewer) params.set("reviewer_username", reviewer);
   if (milestone) params.set("milestone", milestone);
   if (draft) params.set("wip", "yes");
+  if (window?.since) params.set("updated_after", window.since);
+  if (window?.until) params.set("updated_before", window.until);
   params.set("per_page", String(limit));
   params.set("order_by", "updated_at");
 

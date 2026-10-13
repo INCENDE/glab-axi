@@ -397,7 +397,44 @@ describe("issue list total count (AXI clause 4)", () => {
   });
 });
 
-describe("issue list paging", () => {
+describe("issue list window and paging", () => {
+  it("--since/--until become updated_after/updated_before in --tz", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    await issueCommand(
+      [
+        "list",
+        "--since",
+        "2026-08-01",
+        "--until",
+        "2026-08-31",
+        "--tz",
+        "+08:00",
+      ],
+      ctx,
+    );
+    const path = String(glApiMock.mock.calls[0][0]);
+    expect(path).toContain("updated_after=2026-08-01T00%3A00%3A00%2B08%3A00");
+    expect(path).toContain("updated_before=2026-08-31T23%3A59%3A59%2B08%3A00");
+  });
+
+  it("--until alone is allowed", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    await issueCommand(["list", "--until", "2026-08-31", "--tz", "Z"], ctx);
+    const path = String(glApiMock.mock.calls[0][0]);
+    expect(path).not.toContain("updated_after");
+    expect(path).toContain("updated_before=2026-08-31T23%3A59%3A59%2B00%3A00");
+  });
+
+  it("rejects an inverted window before calling the API", async () => {
+    await expect(
+      issueCommand(
+        ["list", "--since", "2026-09-01", "--until", "2026-08-01"],
+        ctx,
+      ),
+    ).rejects.toThrow(/is after --until/);
+    expect(glApiMock).not.toHaveBeenCalled();
+  });
+
   it("--limit past 100 walks pages and reports the server total", async () => {
     const page = (from: number) =>
       Array.from({ length: 100 }, (_, i) => issue({ iid: from + i }));

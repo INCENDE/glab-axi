@@ -86,6 +86,7 @@ Run \`npx -y glab-axi --help\` for global flags, or \`npx -y glab-axi <command> 
 
 - Output is TOON-encoded and token-efficient; pipe through grep/head only when a list is very long.
 - Merge requests and issues are addressed by their project-scoped IID (the number in the URL), not the global id.
+- \`--since\`/\`--until\` take \`YYYY-MM-DD\` (whole days, inclusive) or a full ISO 8601 timestamp; \`--tz +HH:MM\` fixes the day boundary for a date-only value. On \`issue list\` and \`mr list\` they filter on \`updated_at\`.
 - Edit, update, and delete mutations are idempotent and report what changed; inherently non-idempotent POST creates make another resource when retried.
 - For multi-line markdown bodies, comments, or release notes, write the text to a UTF-8 file and pass \`--body-file <path>\`; it works anywhere \`--body\` is accepted.
 - Secret values are stdin-only: \`printf %s "<value>" | npx -y glab-axi secret set <name>\`.

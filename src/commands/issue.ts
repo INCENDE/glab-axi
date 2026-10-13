@@ -1,5 +1,6 @@
 import { glApi, glApiList, requireProject, type Json } from "../gl.js";
 import { listUpTo } from "../paging.js";
+import { parseOpenWindow } from "../dates.js";
 import { AxiError } from "../errors.js";
 import type { RepoContext } from "../context.js";
 import { takeBody, truncateBody } from "../body.js";
@@ -143,7 +144,7 @@ export const ISSUE_HELP = `usage: glab-axi issue <subcommand> [flags]
 subcommands[8]:
   list, view <iid>, links <iid>, create, edit <iid>, close <iid>, reopen <iid>, comment <iid>
 flags{list}:
-  --state <open|closed|all>, --label, --author <user|@me>, --assignee <user|@me>, --milestone <name>, --limit <n> (default 30), --fields <a,b,c>
+  --state <open|closed|all>, --label, --author <user|@me>, --assignee <user|@me>, --milestone <name>, --since <date>, --until <date>, --tz <+HH:MM>, --limit <n> (default 30), --fields <a,b,c>
 flags{view}:
   --comments! (include discussion notes), --full! (full body)
 flags{links}:
@@ -159,6 +160,7 @@ flags{reopen}:
 flags{comment}:
   --body <text> or --body-file <path> (required)
 notes:
+  --since/--until filter on updated_at (a bare YYYY-MM-DD spans the whole day in --tz, default the machine offset).
   @me in a user flag names the authenticated user.
   --limit above 100 pages transparently; GitLab caps a single page at 100.
 examples:
@@ -182,6 +184,11 @@ async function issueList(args: string[], ctx?: RepoContext): Promise<string> {
   const assignee = await resolveUsername(takeFlag(args, "--assignee"), ctx);
   const milestone = takeFlag(args, "--milestone");
   const limit = parseLimit(takeFlag(args, "--limit"), 30);
+  const window = parseOpenWindow(
+    takeFlag(args, "--since"),
+    takeFlag(args, "--until"),
+    takeFlag(args, "--tz"),
+  );
 
   const params = new URLSearchParams();
   if (state !== "all") params.set("state", state);
@@ -189,6 +196,8 @@ async function issueList(args: string[], ctx?: RepoContext): Promise<string> {
   if (author) params.set("author_username", author);
   if (assignee) params.set("assignee_username", assignee);
   if (milestone) params.set("milestone", milestone);
+  if (window?.since) params.set("updated_after", window.since);
+  if (window?.until) params.set("updated_before", window.until);
   params.set("per_page", String(limit));
   params.set("order_by", "updated_at");
 

@@ -1405,3 +1405,13 @@ describe("mr merge failure diagnosis (AXI clause 6 + 9)", () => {
     expect(err.message).not.toContain("protected");
   });
 });
+
+describe("mr list window", () => {
+  it("--since narrows on updated_at", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    await mrCommand(["list", "--since", "2026-09-01", "--tz", "+08:00"], ctx);
+    expect(String(glApiMock.mock.calls[0][0])).toContain(
+      "updated_after=2026-09-01T00%3A00%3A00%2B08%3A00",
+    );
+  });
+});
