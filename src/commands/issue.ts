@@ -173,7 +173,7 @@ examples:
 
 async function issueList(args: string[], ctx?: RepoContext): Promise<string> {
   const fieldsArg = takeFlag(args, "--fields");
-  const { extraDefs } = parseFields(fieldsArg, LIST_EXTRA_FIELDS);
+  const { extraDefs } = parseFields(fieldsArg, LIST_EXTRA_FIELDS, listSchema);
   const state = mapState(takeFlag(args, "--state"));
   const label = takeFlag(args, "--label");
   const author = await resolveUsername(takeFlag(args, "--author"), ctx);

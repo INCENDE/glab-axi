@@ -122,6 +122,23 @@ describe("issue list", () => {
     expect(out).toContain("url");
     expect(out).toContain("bob");
   });
+
+  it("accepts default columns in --fields as no-ops", async () => {
+    glApiMock.mockResolvedValueOnce([issue()]);
+    const out = await issueCommand(
+      ["list", "--fields", "iid,title,labels,url"],
+      ctx,
+    );
+    expect(out).toContain("issues[1]{iid,title,state,author,labels,url}");
+  });
+
+  it("names the always-shown columns when a field is unknown", async () => {
+    await expect(
+      issueCommand(["list", "--fields", "iid,weight"], ctx),
+    ).rejects.toThrow(
+      "Unknown field(s): weight. Available: assignees, created, milestone, updated, url (always shown: iid, title, state, author, labels)",
+    );
+  });
 });
 
 describe("issue view", () => {

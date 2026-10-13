@@ -409,7 +409,7 @@ examples:
 async function mrList(args: string[], ctx?: RepoContext): Promise<string> {
   const machine = takeMachineFlags(args);
   const fieldsArg = takeFlag(args, "--fields");
-  const { extraDefs } = parseFields(fieldsArg, LIST_EXTRA_FIELDS);
+  const { extraDefs } = parseFields(fieldsArg, LIST_EXTRA_FIELDS, listSchema);
   const state = mapState(takeFlag(args, "--state"));
   // --head/--base are gh-axi-compatible aliases for --source-branch/--target-branch.
   const sourceBranch =
