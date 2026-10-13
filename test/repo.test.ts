@@ -390,3 +390,228 @@ describe("repo router", () => {
     );
   });
 });
+
+describe("repo commits", () => {
+  const commit = (overrides: Record<string, unknown> = {}) => ({
+    id: "9a9759ea514f613012b42086fcd11dae2f4d71c6",
+    short_id: "9a9759ea",
+    title: "feat: add guidance files",
+    message: "feat: add guidance files\n\nLonger body",
+    author_name: "Alice",
+    committed_date: "2026-07-23T18:30:00.000+00:00",
+    web_url: "https://gitlab.example.com/group/project/-/commit/9a9759ea",
+    ...overrides,
+  });
+
+  it("lists commits newest-first with the date in --tz", async () => {
+    glApiMock.mockResolvedValueOnce([commit()]);
+    const out = await repoCommand(
+      ["commits", "--tz", "+08:00", "--since", "2026-07-01"],
+      ctx,
+    );
+    const path = String(glApiMock.mock.calls[0][0]);
+    expect(path).toContain(`projects/${PID}/repository/commits?`);
+    expect(path).toContain("since=2026-07-01T00%3A00%3A00%2B08%3A00");
+    expect(path).toContain("per_page=30");
+    expect(out).toContain("commits[1]{sha,title,author,date}");
+    // 18:30Z is the next calendar day in +08:00
+    expect(out).toContain(
+      '9a9759ea,"feat: add guidance files",Alice,2026-07-24',
+    );
+    expect(out).toContain("repo compare --from <older sha> --to <newer sha>");
+  });
+
+  it("passes --ref and --path through and --fields adds url and message", async () => {
+    glApiMock.mockResolvedValueOnce([commit()]);
+    const out = await repoCommand(
+      [
+        "commits",
+        "--ref",
+        "release/1.2",
+        "--path",
+        "backend",
+        "--fields",
+        "url,message",
+      ],
+      ctx,
+    );
+    const path = String(glApiMock.mock.calls[0][0]);
+    expect(path).toContain("ref_name=release%2F1.2");
+    expect(path).toContain("path=backend");
+    expect(out).toContain("{sha,title,author,date,url,message}");
+    expect(out).toContain("Longer body");
+    expect(out).toContain("repo file <path> --ref release/1.2");
+  });
+
+  it("gives a definitive empty state", async () => {
+    glApiMock.mockResolvedValueOnce([]);
+    const out = await repoCommand(["commits", "--since", "2026-09-01"], ctx);
+    expect(out).toContain("commits: 0 matching commits found");
+    expect(out).toContain("--since <earlier date>");
+  });
+
+  it("rejects an unknown --fields name", async () => {
+    await expect(
+      repoCommand(["commits", "--fields", "email"], ctx),
+    ).rejects.toThrow(/Unknown field/);
+  });
+});
+
+describe("repo file", () => {
+  const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+
+  it("reads a text file at the default branch, decoded from base64", async () => {
+    glApiMock
+      .mockResolvedValueOnce({ default_branch: "main" })
+      .mockResolvedValueOnce({ content: b64("# Title\nbody\n"), size: 13 });
+    const out = await repoCommand(["file", "README.md"], ctx);
+    expect(glApiMock.mock.calls[0][0]).toBe(`projects/${PID}`);
+    expect(glApiMock.mock.calls[1][0]).toBe(
+      `projects/${PID}/repository/files/README.md?ref=main`,
+    );
+    expect(out).toContain("file:");
+    expect(out).toContain("path: README.md");
+    expect(out).toContain("ref: main");
+    expect(out).toContain("size: 13");
+    expect(out).toContain("truncated: false");
+    expect(out).toContain('content: "# Title\\nbody\\n"');
+    expect(out).toContain("repo commits --path README.md --ref main");
+  });
+
+  it("--ref skips the default-branch lookup and encodes the path", async () => {
+    glApiMock.mockResolvedValueOnce({ content: b64("x"), size: 1 });
+    await repoCommand(["file", "src/a b.ts", "--ref", "feat/x"], ctx);
+    expect(glApiMock).toHaveBeenCalledTimes(1);
+    expect(glApiMock.mock.calls[0][0]).toBe(
+      `projects/${PID}/repository/files/src%2Fa%20b.ts?ref=feat%2Fx`,
+    );
+  });
+
+  it("truncates a large file to its head and spills the whole file", async () => {
+    const big = "line\n".repeat(6000); // 30,000 chars
+    glApiMock.mockResolvedValueOnce({ content: b64(big), size: big.length });
+    const out = await repoCommand(["file", "big.txt", "--ref", "main"], ctx);
+    expect(out).toContain("truncated: true");
+    expect(out).toContain("original_length: 30000");
+    expect(out).toMatch(/full_file: .*big\.txt/);
+    expect(out).toContain("Output shows the first 20000 of 30000 chars");
+    expect(out).toContain("repo file big.txt --ref main --full");
+    const contentLine = out
+      .split("\n")
+      .find((l) => l.startsWith("  content:"))!;
+    // 20,000 chars of "line\n" renders as 4,000 escaped lines, not 6,000.
+    expect((contentLine.match(/line/g) ?? []).length).toBe(4000);
+  });
+
+  it("--full returns everything inline", async () => {
+    const big = "line\n".repeat(6000);
+    glApiMock.mockResolvedValueOnce({ content: b64(big), size: big.length });
+    const out = await repoCommand(
+      ["file", "big.txt", "--ref", "main", "--full"],
+      ctx,
+    );
+    expect(out).toContain("truncated: false");
+    expect(out).not.toContain("full_file");
+  });
+
+  it("refuses a binary file with a download hint", async () => {
+    const png = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00,
+    ]).toString("base64");
+    glApiMock.mockResolvedValueOnce({ content: png, size: 7 });
+    await expect(
+      repoCommand(["file", "logo.png", "--ref", "main"], ctx),
+    ).rejects.toThrow(/not UTF-8 text/);
+  });
+
+  it("requires a path", async () => {
+    await expect(repoCommand(["file"], ctx)).rejects.toThrow(
+      /Missing file path/,
+    );
+  });
+});
+
+describe("repo compare", () => {
+  const compare = (overrides: Record<string, unknown> = {}) => ({
+    commits: [{ id: "a" }, { id: "b" }],
+    diffs: [
+      {
+        old_path: "src/app.ts",
+        new_path: "src/app.ts",
+        new_file: false,
+        deleted_file: false,
+        renamed_file: false,
+        diff: "@@ -1,2 +1,3 @@\n a\n+b\n-c\n+d\n",
+      },
+      {
+        old_path: "new.md",
+        new_path: "new.md",
+        new_file: true,
+        diff: "@@ -0,0 +1 @@\n+hi\n",
+      },
+    ],
+    compare_timeout: false,
+    compare_same_ref: false,
+    ...overrides,
+  });
+
+  it("summarises the range per file with commit and line totals", async () => {
+    glApiMock.mockResolvedValueOnce(compare());
+    const out = await repoCommand(
+      ["compare", "--from", "main", "--to", "feat"],
+      ctx,
+    );
+    expect(glApiMock.mock.calls[0][0]).toBe(
+      `projects/${PID}/repository/compare?from=main&to=feat`,
+    );
+    expect(out).toContain("commits: 2");
+    expect(out).toContain("diff: 2 files changed, +3 -1");
+    expect(out).toContain("files[2]{path,status,additions,deletions}");
+    expect(out).toContain("src/app.ts,modified,2,1");
+    expect(out).toContain("new.md,added,1,0");
+    expect(out).toContain("repo compare --from main --to feat --full");
+  });
+
+  it("--full reconstructs the unified diff under a compare envelope", async () => {
+    glApiMock.mockResolvedValueOnce(compare());
+    const out = await repoCommand(
+      ["compare", "--from", "main", "--to", "feat", "--full"],
+      ctx,
+    );
+    expect(out).toContain(
+      "compare:\n  from: main\n  to: feat\n  commits: 2\n  files_changed: 2",
+    );
+    expect(out).toContain("diff --git a/new.md b/new.md");
+    expect(out).toContain("--- /dev/null");
+  });
+
+  it("names a same-ref compare and an empty range", async () => {
+    glApiMock.mockResolvedValueOnce(
+      compare({ diffs: [], commits: [], compare_same_ref: true }),
+    );
+    let out = await repoCommand(
+      ["compare", "--from", "main", "--to", "main"],
+      ctx,
+    );
+    expect(out).toContain("compare: main..main are the same ref");
+    glApiMock.mockResolvedValueOnce(compare({ diffs: [], commits: [] }));
+    out = await repoCommand(["compare", "--from", "a", "--to", "b"], ctx);
+    expect(out).toContain("compare: no file changes between a..b");
+  });
+
+  it("surfaces a server timeout as truncation", async () => {
+    glApiMock.mockResolvedValueOnce(compare({ compare_timeout: true }));
+    const out = await repoCommand(
+      ["compare", "--from", "main", "--to", "feat"],
+      ctx,
+    );
+    expect(out).toContain("(server timed out: range too large)");
+  });
+
+  it("requires both refs", async () => {
+    await expect(
+      repoCommand(["compare", "--from", "main"], ctx),
+    ).rejects.toThrow(/--from and --to are both required/);
+    expect(glApiMock).not.toHaveBeenCalled();
+  });
+});

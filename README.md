@@ -119,6 +119,7 @@ glab-axi mr view 42 --reviews
 glab-axi mr diff 42
 glab-axi activity --since 2026-08-01 --until 2026-08-31 --tz +08:00
 glab-axi epic list --group my-org/platform
+glab-axi repo file CLAUDE.md
 glab-axi ci status --branch main
 glab-axi ci log 46450 --full
 ```
@@ -136,7 +137,7 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 | `activity`| one-call digest of a date window: merged and open MRs, issues created / closed / touched, releases, tags (see [Group scope and activity digests](#group-scope-and-activity-digests)) |
 | `ci`      | list / view / status / jobs / watch / log / lint / run / retry / cancel (pipelines; `watch` blocks until a pipeline finishes and exits non-zero if it did not succeed; `lint` validates a `.gitlab-ci.yml` and exits non-zero when invalid) |
 | `project` | view / list / create / delete (`delete` names its target and requires `--yes`) |
-| `repo`    | create-file / create-branch (writes the project's git contents) |
+| `repo`    | commits / file / compare (read the project's git contents without cloning) / create-file / create-branch (write them) |
 | `label`   | list / create / edit / delete |
 | `variable`| list / get / set / delete (plain, unmasked CI/CD variables) |
 | `secret`  | list / set / delete (masked & protected CI/CD variables; `list` never reveals values) |
@@ -195,12 +196,22 @@ glab-axi activity --since 2026-08-01 --group my-org/platform --sections merged_m
 
 It renders one block per section - `merged_mrs`, `open_mrs`, `issues_created`, `issues_closed`, `issues_touched`, `releases`, `tags` - each with its own count line, and states the resolved `window:` so the range can be audited. Every section is re-checked client-side on the timestamp that defines it (`merged_at`, `created_at`, `closed_at`, `released_at`): GitLab's `updated_after` only narrows the fetch, and a rebase or a label pass bumps `updated_at` without being work. `issues_touched` excludes issues already listed as created or closed, and folds a burst of issues updated within seconds of each other (a bulk relabel or milestone pass) into a single `bulk_update` row with a count instead of listing each one. Authors are omitted by default; ask for them with `--fields author`. An empty section says so explicitly, and any page failing aborts the whole command - a partial digest that reads as a quiet period is worse than an error.
 
-Dates are `YYYY-MM-DD` (expanded to inclusive whole days in `--tz`, defaulting to the machine's offset) or a full ISO 8601 timestamp passed through unchanged. `issue list` and `mr list` accept the same `--since`/`--until`/`--tz` flags, and a `--limit` above 100 pages transparently (`count: 200 of 229 total`).
+Dates are `YYYY-MM-DD` (expanded to inclusive whole days in `--tz`, defaulting to the machine's offset) or a full ISO 8601 timestamp passed through unchanged. `issue list`, `mr list`, and `repo commits` accept the same `--since`/`--until`/`--tz` flags, and a `--limit` above 100 pages transparently (`count: 200 of 229 total`).
 
 ### Projects and their repositories
 
-`project` addresses the project entity; `repo` writes its git contents.
+`project` addresses the project entity; `repo` reads and writes its git contents.
 Together they cover a project's whole lifecycle without dropping to `api`.
+
+```sh
+# read without cloning
+glab-axi repo commits --ref main --since 2026-09-01 --path backend --limit 20
+glab-axi repo file backend/.env.example --ref main
+glab-axi repo compare --from v1.2.0 --to main
+glab-axi repo compare --from v1.2.0 --to main --full
+```
+
+`repo commits` lists newest-first with short sha, title, author, and the commit date in `--tz`; `--fields url,message,full_sha` adds detail. `repo file` decodes the file at `--ref` (default branch when omitted); a long file is head-truncated and the complete text is spilled to a local file reported as `full_file`, so an agent greps it instead of paying for the whole thing in context (`--full` inlines everything). A binary file is rejected with the `api` download command to use instead. `repo compare` prints a per-file summary (path, status, `+`/`-` counts) plus the commit count, and `--full` the reconstructed unified diff, mirroring `mr diff`; a server-side compare timeout is reported as truncation rather than as a complete diff.
 
 ```sh
 # create a project, seed its default branch, and open a feature branch with a diff

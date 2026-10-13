@@ -380,6 +380,45 @@ const table: Entry[] = [
 
   // ---- repo ----
   {
+    match: (c) =>
+      c.domain === "repo" && c.action === "commits" && c.isEmpty === true,
+    lines: (c) => [
+      `Run \`glab-axi repo commits --since <earlier date>${repoFlag(c)}\` to widen the window`,
+      `Run \`glab-axi repo commits --ref <branch>${repoFlag(c)}\` to read another branch`,
+    ],
+  },
+  {
+    match: (c) => c.domain === "repo" && c.action === "commits",
+    lines: (c) => [
+      `Run \`glab-axi repo compare --from <older sha> --to <newer sha>${repoFlag(c)}\` to see what a range changed`,
+      `Run \`glab-axi repo file <path>${c.branch ? ` --ref ${c.branch}` : ""}${repoFlag(c)}\` to read a file at this ref`,
+    ],
+  },
+  {
+    match: (c) => c.domain === "repo" && c.action === "file",
+    lines: (c) => {
+      const lines: string[] = [];
+      if (c.logFile) {
+        lines.push(
+          `Output shows the first ${c.shown} of ${c.total} chars; full file saved to ${c.logFile} - grep it for the rest`,
+        );
+        lines.push(
+          `Run \`glab-axi repo file ${c.id} --ref ${c.branch} --full${repoFlag(c)}\` for the whole file inline`,
+        );
+      }
+      lines.push(
+        `Run \`glab-axi repo commits --path ${c.id} --ref ${c.branch}${repoFlag(c)}\` for this file's history`,
+      );
+      return lines;
+    },
+  },
+  {
+    match: (c) => c.domain === "repo" && c.action === "compare",
+    lines: (c) => [
+      `Run \`glab-axi repo commits --ref <to>${repoFlag(c)}\` to see the commits behind the change`,
+    ],
+  },
+  {
     match: (c) => c.domain === "repo" && c.action === "create-file",
     lines: (c) => [
       `Run \`glab-axi repo create-branch <name> --ref ${c.branch}${repoFlag(c)}\` to branch from this commit`,
