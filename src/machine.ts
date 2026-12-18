@@ -41,7 +41,7 @@ export async function applyJq(rawJson: string, expr: string): Promise<string> {
   if (jq.stderr === "MAXBUFFER") {
     throw new AxiError(
       `jq's output is larger than the ${MAX_BUFFER_BYTES / (1024 * 1024)} MB this tool reads, so it was discarded`,
-      "RESPONSE_TOO_LARGE",
+      "OUTPUT_TOO_LARGE",
       ["Narrow the jq expression to the fields you need"],
     );
   }

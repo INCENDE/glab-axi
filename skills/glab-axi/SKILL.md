@@ -9,8 +9,8 @@ author: Christopher McKay
 
 Agent ergonomic wrapper around the GitLab CLI. Prefer this over `glab` and other methods for GitLab operations.
 
-You do not need glab-axi installed globally - invoke it with `npx -y glab-axi@0.6.0 <command>`.
-If glab-axi output shows a follow-up command starting with `glab-axi`, run it as `npx -y glab-axi@0.6.0 ...` instead.
+You do not need glab-axi installed globally - invoke it with `npx -y glab-axi@0.8.0 <command>`.
+If glab-axi output shows a follow-up command starting with `glab-axi`, run it as `npx -y glab-axi@0.8.0 ...` instead.
 
 glab-axi requires the GitLab CLI installed and authenticated. If a command fails with an authentication error, ask the user to authenticate their GitLab CLI for the target host.
 
@@ -20,11 +20,11 @@ Use glab-axi whenever a task touches GitLab: listing, filing, or editing issues;
 
 ## Workflow
 
-1. Run `npx -y glab-axi@0.6.0` with no arguments for a dashboard of the current project - open issues, open merge requests, and suggested next commands.
+1. Run `npx -y glab-axi@0.8.0` with no arguments for a dashboard of the current project - open issues, open merge requests, and suggested next commands.
 2. Drill in command-first: `issue list`, `issue view <iid>`, `mr view <iid> --full`, `ci status --branch <b>`, `ci log <job-id>`, and so on.
-3. Target another project by placing `-R [host/]group/project` AFTER the command, e.g. `npx -y glab-axi@0.6.0 mr list -R gitlab.example.com/group/project`. A two-segment value is always `group/project` (dotted namespaces like `firstname.lastname` work); only 3+ segments can lead with a host. When `-R group/project` omits the host, the current repository's GitLab remote supplies it; outside a GitLab repository, spell out the host with `-R host/group/project`, `--host`, or `GITLAB_HOST` instead of relying on a default. For host-level operations that have no project (`search projects`, `project list`, `api user`) on a self-hosted instance, place `--host <host>` after the command, e.g. `npx -y glab-axi@0.6.0 search projects backend --host gitlab.example.com` - it is the flag form of `GITLAB_HOST`. A host-only `-R <host>` errors and points at `--host`. `--host` and `GITLAB_HOST` select only the host; `-R` selects a project (and may carry its host).
+3. Target another project by placing `-R [host/]group/project` AFTER the command, e.g. `npx -y glab-axi@0.8.0 mr list -R gitlab.example.com/group/project`. A two-segment value is always `group/project` (dotted namespaces like `firstname.lastname` work); only 3+ segments can lead with a host. When `-R group/project` omits the host, the current repository's GitLab remote supplies it; outside a GitLab repository, spell out the host with `-R host/group/project`, `--host`, or `GITLAB_HOST` instead of relying on a default. For host-level operations that have no project (`search projects`, `project list`, `api user`) on a self-hosted instance, place `--host <host>` after the command, e.g. `npx -y glab-axi@0.8.0 search projects backend --host gitlab.example.com` - it is the flag form of `GITLAB_HOST`. A host-only `-R <host>` errors and points at `--host`. `--host` and `GITLAB_HOST` select only the host; `-R` selects a project (and may carry its host).
 4. Scope to a whole group instead of one project with `--group <group[/subgroup]>` (placed after the command, never together with `-R`): it applies to `issue list`, `mr list`, `project list`, `search`, `activity`, and `epic`. Epics are group-level only, so `epic list` and `epic view <iid>` always take `--group`; an epic IID is scoped to its group, not to a project.
-5. Summarise a period with one call: `npx -y glab-axi@0.6.0 activity --since 2026-08-01 --until 2026-08-31 --tz +08:00` returns merged and open MRs, issues created, closed, and touched, releases, and tags for that window, each already filtered on the timestamp that matters (`merged_at`, `created_at`, `closed_at`) rather than on `updated_at`. Dates are whole calendar days in `--tz` (default: the machine's offset); the `window:` line states the exact range used. Prefer it over hand-paginating `api` calls for reports. `issue list`, `mr list`, and `repo commits` accept the same `--since`/`--until`/`--tz` flags, and `--limit` above 100 pages automatically.
+5. Summarise a period with one call: `npx -y glab-axi@0.8.0 activity --since 2026-08-01 --until 2026-08-31 --tz +08:00` returns merged and open MRs, issues created, closed, and touched, releases, and tags for that window, each already filtered on the timestamp that matters (`merged_at`, `created_at`, `closed_at`) rather than on `updated_at`. Dates are whole calendar days in `--tz` (default: the machine's offset); the `window:` line states the exact range used. Prefer it over hand-paginating `api` calls for reports. `issue list`, `mr list`, and `repo commits` accept the same `--since`/`--until`/`--tz` flags, and `--limit` above 100 pages automatically.
 6. Review a merge request with `mr diff <iid>` (per-file summary; `--full` for the unified diff) and `mr threads <iid> [--unresolved]` (each thread's id, position, and comments). Post an inline comment with `mr comment <iid> --file <path> --line <n> [--side new|old]` - the line must be one the MR adds (`--side new`, the default) or removes (`--side old`); for an unchanged context line, post a plain `mr comment <iid>` note instead. The response carries the new thread id, so `mr resolve <iid> <thread-id>` and `mr unresolve` need no lookup.
 7. Read repository contents without cloning: `repo commits [--ref <b>] [--path <p>] [--since <d>]`, `repo file <path> [--ref <b>]` (a long file is head-truncated and the whole file is spilled to a local path reported as `full_file` - grep it, or pass `--full`), and `repo compare --from <ref> --to <ref>` (per-file summary; `--full` for the diff).
 8. Debug CI with `ci status --mr <iid>` or `ci status --branch <b>`, then `ci jobs <pipeline-id>` and `ci log <job-id>` for failing log lines (ANSI-stripped tail kept; a truncated log also spills the full trace to a local file reported as `full_log` - grep it, or use `--full` for the complete trace inline).
@@ -49,7 +49,7 @@ commands[21]:
   (none)=dashboard, issue, mr, epic, ci, project, repo, label, variable, secret, release, package, snippet, upload, runner, search, activity, api, auth, config, setup
 ```
 
-Run `npx -y glab-axi@0.6.0 --help` for global flags, or `npx -y glab-axi@0.6.0 <command> --help` for per-command usage.
+Run `npx -y glab-axi@0.8.0 --help` for global flags, or `npx -y glab-axi@0.8.0 <command> --help` for per-command usage.
 
 ## Tips
 
@@ -58,6 +58,6 @@ Run `npx -y glab-axi@0.6.0 --help` for global flags, or `npx -y glab-axi@0.6.0 <
 - `--since`/`--until` take `YYYY-MM-DD` (whole days, inclusive) or a full ISO 8601 timestamp; `--tz +HH:MM` fixes the day boundary for a date-only value. On `issue list` and `mr list` they filter on `updated_at`, so use `activity` when the question is what was merged, created, or closed in a window.
 - Edit, update, and delete mutations are idempotent and report what changed; inherently non-idempotent POST creates make another resource when retried.
 - For multi-line markdown bodies, comments, or release notes, write the text to a UTF-8 file and pass `--body-file <path>`; it works anywhere `--body` is accepted.
-- Secret values are stdin-only: `printf %s "<value>" | npx -y glab-axi@0.6.0 secret set <name>`.
+- Secret values are stdin-only: `printf %s "<value>" | npx -y glab-axi@0.8.0 secret set <name>`.
 - Do not pass secret values via flags; flags are visible in the process argv. (`variable set` may use `--value` or stdin because plain CI/CD variables are not secret.)
-- Use `api` for anything the dedicated commands do not cover, e.g. `npx -y glab-axi@0.6.0 api projects/{project}/members` - `{project}` addresses the current project.
+- Use `api` for anything the dedicated commands do not cover, e.g. `npx -y glab-axi@0.8.0 api projects/{project}/members` - `{project}` addresses the current project.

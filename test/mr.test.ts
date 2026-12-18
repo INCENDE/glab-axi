@@ -34,7 +34,8 @@ vi.mock("../src/gl.js", () => {
   };
 });
 
-// Rebase and mergeability polls wait between reads; never wait in tests.
+// The --auto pipeline gate and the rebase poll wait between reads; resolve the
+// delay at once so the tests exercise the loop, not the clock.
 vi.mock("../src/sleep.js", () => ({
   sleep: vi.fn().mockResolvedValue(undefined),
 }));
@@ -464,6 +465,19 @@ describe("mr create", () => {
   });
 });
 
+const OLD_HEAD = "a".repeat(40);
+const NEW_HEAD = "b".repeat(40);
+const MERGE_REF = "c".repeat(40);
+
+/** An MR whose head pipeline ran on its current head. */
+function gatedMr(overrides: Record<string, unknown> = {}) {
+  return mr({
+    sha: NEW_HEAD,
+    head_pipeline: { id: 101, sha: NEW_HEAD, status: "pending" },
+    ...overrides,
+  });
+}
+
 describe("mr merge", () => {
   it("combines a full MR URL's project with an explicit host-only selector", async () => {
     glApiMock.mockResolvedValueOnce(
@@ -528,6 +542,28 @@ describe("mr merge", () => {
     expect(glApiMock.mock.calls.length).toBe(1);
   });
 
+  it("--sha keeps the already-merged no-op when the merged head is the pin", async () => {
+    const head = "a".repeat(40);
+    glApiMock.mockResolvedValueOnce(mr({ state: "merged", sha: head }));
+    const out = await mrCommand(["merge", "42", "--sha", head], ctx);
+    expect(out).toContain("already: true");
+    expect(glApiMock.mock.calls.length).toBe(1);
+  });
+
+  it("--sha fails with CONFLICT when the MR was merged at a different head", async () => {
+    const pinned = "a".repeat(40);
+    const merged = "b".repeat(40);
+    glApiMock.mockResolvedValueOnce(mr({ state: "merged", sha: merged }));
+    const err = (await mrCommand(["merge", "42", "--sha", pinned], ctx).catch(
+      (e: unknown) => e,
+    )) as AxiError;
+    expect(err.code).toBe("CONFLICT");
+    expect(exitCodeForError(err)).not.toBe(0);
+    expect(err.message).toContain(pinned);
+    expect(err.message).toContain(merged);
+    expect(glApiMock.mock.calls.length).toBe(1);
+  });
+
   it("squash sets squash=true on the merge call", async () => {
     glApiMock.mockResolvedValueOnce(mr()); // state check
     glApiMock.mockResolvedValueOnce(mr({ state: "merged" })); // merge
@@ -535,6 +571,76 @@ describe("mr merge", () => {
     const mergeCall = glApiMock.mock.calls[1];
     expect(mergeCall[0]).toContain("/merge");
     expect(mergeCall[1].fields).toContain("squash=true");
+  });
+
+  it("--sha pins the merge to the verified head commit", async () => {
+    const head = "a".repeat(40);
+    glApiMock.mockResolvedValueOnce(mr()); // state check
+    glApiMock.mockResolvedValueOnce(mr({ state: "merged" })); // merge
+    await mrCommand(["merge", "42", "--sha", head], ctx);
+    const mergeCall = glApiMock.mock.calls[1];
+    expect(mergeCall[0]).toContain("/merge");
+    expect(mergeCall[1].rawFields).toContain(`sha=${head}`);
+  });
+
+  it("--sha fails with CONFLICT when a push moved the head, never merging", async () => {
+    const pinned = "a".repeat(40);
+    glApiMock.mockResolvedValueOnce(
+      mr({ detailed_merge_status: "ci_still_running" }),
+    );
+    glApiMock.mockRejectedValueOnce(
+      new AxiError(
+        `SHA does not match HEAD of source branch: ${"b".repeat(40)}`,
+        "CONFLICT",
+      ),
+    );
+    const err = (await mrCommand(["merge", "42", "--sha", pinned], ctx).catch(
+      (e: unknown) => e,
+    )) as AxiError;
+    expect(err.code).toBe("CONFLICT");
+    // The moved head is reported as such, not as the pipeline still running.
+    expect(err.message).toContain(`not the pinned ${pinned}`);
+    expect(err.message).not.toContain("pipeline");
+    expect(err.suggestions.join("\n")).toContain("glab-axi mr checks 42");
+  });
+
+  it("--sha reports a moved head as CONFLICT even when the new head contains 401", async () => {
+    const pinned = "a".repeat(40);
+    const moved = "b401".padEnd(40, "c");
+    glApiMock.mockResolvedValueOnce(mr());
+    glApiMock.mockRejectedValueOnce(
+      mapGlError(
+        `PUT .../merge: 409 Conflict (HTTP 409)\n{"message":"SHA does not match HEAD of source branch: ${moved}"}`,
+        1,
+      ),
+    );
+    const err = (await mrCommand(["merge", "42", "--sha", pinned], ctx).catch(
+      (e: unknown) => e,
+    )) as AxiError;
+    expect(err.code).toBe("CONFLICT");
+    expect(err.message).toContain(`not the pinned ${pinned}`);
+    expect(err.message).toContain(moved);
+  });
+
+  it("rejects a --sha that is not a full commit SHA before any request", async () => {
+    await expect(
+      mrCommand(["merge", "42", "--sha", "abc1234"], ctx),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(glApiMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects an uppercase --sha, since GitLab compares the head case-sensitively", async () => {
+    await expect(
+      mrCommand(["merge", "42", "--sha", "A".repeat(40)], ctx),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(glApiMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses --sha with --rebase, since the rebase replaces the head", async () => {
+    await expect(
+      mrCommand(["merge", "42", "--rebase", "--sha", "a".repeat(40)], ctx),
+    ).rejects.toThrow("--sha cannot be combined with --rebase");
+    expect(glApiMock).not.toHaveBeenCalled();
   });
 
   it("rebase rebases, polls, then merges", async () => {
@@ -615,7 +721,7 @@ describe("mr merge", () => {
   });
 
   it("--auto sets merge_when_pipeline_succeeds and reports the scheduled state", async () => {
-    glApiMock.mockResolvedValueOnce(mr()); // state check
+    glApiMock.mockResolvedValueOnce(gatedMr()); // state check
     glApiMock.mockResolvedValueOnce(
       mr({ state: "opened", merge_when_pipeline_succeeds: true }),
     ); // merge PUT
@@ -629,7 +735,7 @@ describe("mr merge", () => {
   });
 
   it("--auto merges immediately when GitLab reports the MR merged", async () => {
-    glApiMock.mockResolvedValueOnce(mr()); // state check
+    glApiMock.mockResolvedValueOnce(gatedMr()); // state check
     glApiMock.mockResolvedValueOnce(
       mr({ state: "merged", merge_commit_sha: "abc123" }),
     ); // merge PUT merged right away
@@ -639,7 +745,7 @@ describe("mr merge", () => {
   });
 
   it("--auto combines with --squash", async () => {
-    glApiMock.mockResolvedValueOnce(mr()); // state check
+    glApiMock.mockResolvedValueOnce(gatedMr()); // state check
     glApiMock.mockResolvedValueOnce(mr({ state: "opened" })); // merge PUT
     await mrCommand(["merge", "42", "--auto", "--squash"], ctx);
     const fields = glApiMock.mock.calls[1][1].fields;
@@ -648,7 +754,7 @@ describe("mr merge", () => {
   });
 
   it("squashes with no method when GitLab says the MR squashes on merge", async () => {
-    glApiMock.mockResolvedValueOnce(mr({ squash_on_merge: true }));
+    glApiMock.mockResolvedValueOnce(gatedMr({ squash_on_merge: true }));
     glApiMock.mockResolvedValueOnce(
       mr({
         state: "opened",
@@ -684,7 +790,9 @@ describe("mr merge", () => {
   });
 
   it("waits out GitLab's mergeability check on a just-created MR, then merges", async () => {
-    glApiMock.mockResolvedValueOnce(mr({ detailed_merge_status: "checking" }));
+    glApiMock.mockResolvedValueOnce(
+      gatedMr({ detailed_merge_status: "checking" }),
+    );
     glApiMock.mockResolvedValueOnce(mr({ detailed_merge_status: "checking" }));
     glApiMock.mockResolvedValueOnce(mr({ detailed_merge_status: "mergeable" }));
     glApiMock.mockResolvedValueOnce(
@@ -710,6 +818,244 @@ describe("mr merge", () => {
     expect(
       glApiMock.mock.calls.filter(([p]) => String(p).endsWith("/merge")),
     ).toHaveLength(1);
+  });
+
+  it("--auto reports the head pipeline it is gated on and pins the merge to its sha", async () => {
+    glApiMock.mockResolvedValueOnce(gatedMr()); // state check
+    glApiMock.mockResolvedValueOnce(mr({ state: "opened" })); // merge PUT
+    const out = await mrCommand(["merge", "42", "--auto"], ctx);
+    expect(glApiMock.mock.calls[1][1].rawFields).toContain(`sha=${NEW_HEAD}`);
+    expect(out).toContain("gated_pipeline: 101");
+    expect(out).toContain(`gated_sha: ${NEW_HEAD}`);
+  });
+
+  it("--auto right after a force-push waits for the new head's pipeline instead of merging the untested head", async () => {
+    // The MR already moved to the force-pushed head, but its head_pipeline is
+    // still the one that passed on the pre-push head: GitLab sees no pipeline
+    // for the new head and would merge it at once.
+    const stale = mr({
+      sha: NEW_HEAD,
+      head_pipeline: { id: 100, sha: OLD_HEAD, status: "success" },
+    });
+    glApiMock.mockResolvedValueOnce(stale); // state check
+    glApiMock.mockResolvedValueOnce({ builds_access_level: "enabled" }); // project
+    glApiMock.mockResolvedValueOnce(stale); // poll 1: no pipeline yet
+    glApiMock.mockResolvedValueOnce(gatedMr()); // poll 2: pipeline created
+    glApiMock.mockResolvedValueOnce(
+      mr({ state: "opened", merge_when_pipeline_succeeds: true }),
+    ); // merge PUT
+    const out = await mrCommand(["merge", "42", "--auto"], ctx);
+    const paths = glApiMock.mock.calls.map((c) => c[0]);
+    expect(paths.filter((p) => p.endsWith("/merge"))).toHaveLength(1);
+    expect(paths.at(-1)).toBe(`projects/${PID}/merge_requests/42/merge`);
+    expect(glApiMock.mock.calls.at(-1)![1].rawFields).toContain(
+      `sha=${NEW_HEAD}`,
+    );
+    expect(out).toContain("auto_merge: enabled");
+    expect(out).toContain("gated_pipeline: 101");
+    expect(out).toContain(`gated_sha: ${NEW_HEAD}`);
+  });
+
+  it("--auto refuses without merging when no pipeline appears on the new head", async () => {
+    const stale = mr({
+      sha: NEW_HEAD,
+      head_pipeline: { id: 100, sha: OLD_HEAD, status: "success" },
+    });
+    glApiMock.mockResolvedValue(stale);
+    const err = await mrCommand(["merge", "42", "--auto"], ctx).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(AxiError);
+    expect((err as AxiError).code).toBe("TIMEOUT");
+    expect((err as AxiError).message).toContain(NEW_HEAD);
+    expect((err as AxiError).suggestions.join("\n")).toContain(
+      "glab-axi mr checks 42",
+    );
+    expect((err as AxiError).suggestions.join("\n")).toContain(
+      `glab-axi mr merge 42 --sha ${NEW_HEAD}`,
+    );
+    expect(
+      glApiMock.mock.calls.some((c) => String(c[0]).endsWith("/merge")),
+    ).toBe(false);
+  });
+
+  it("--auto waits for a first pipeline when the project requires one to merge", async () => {
+    const fresh = mr({ sha: NEW_HEAD, head_pipeline: null });
+    glApiMock.mockImplementation(async (path: string) => {
+      if (path === `projects/${PID}/merge_requests/42/pipelines?per_page=1`)
+        return [];
+      if (path === `projects/${PID}/pipelines?per_page=1`) return [];
+      if (path === `projects/${PID}`)
+        return { only_allow_merge_if_pipeline_succeeds: true };
+      if (path.endsWith("/merge")) return mr({ state: "opened" });
+      return glApiMock.mock.calls.filter((c) => c[0] === path).length > 1
+        ? gatedMr()
+        : fresh;
+    });
+    const out = await mrCommand(["merge", "42", "--auto"], ctx);
+    expect(out).toContain("gated_pipeline: 101");
+  });
+
+  it("--auto waits for a new MR's first pipeline in a project that runs pipelines", async () => {
+    // push, `mr create`, then `mr merge --auto` at once: GitLab has not created
+    // the MR's first pipeline yet and the project does not require one, but
+    // the project has run pipelines before, so merging now skips CI.
+    const fresh = mr({ sha: NEW_HEAD, head_pipeline: null });
+    glApiMock.mockImplementation(async (path: string) => {
+      if (path === `projects/${PID}/merge_requests/42/pipelines?per_page=1`)
+        return [];
+      if (path === `projects/${PID}/pipelines?per_page=1`)
+        return [{ id: 7, sha: OLD_HEAD, ref: "main", status: "success" }];
+      if (path === `projects/${PID}`)
+        return { only_allow_merge_if_pipeline_succeeds: false };
+      if (path.endsWith("/merge")) return mr({ state: "opened" });
+      return glApiMock.mock.calls.filter((c) => c[0] === path).length > 2
+        ? gatedMr()
+        : fresh;
+    });
+    const out = await mrCommand(["merge", "42", "--auto"], ctx);
+    const put = glApiMock.mock.calls.find((c) => c[0].endsWith("/merge"))!;
+    expect(put[1].rawFields).toContain(`sha=${NEW_HEAD}`);
+    expect(out).toContain("gated_pipeline: 101");
+    expect(out).toContain(`gated_sha: ${NEW_HEAD}`);
+  });
+
+  it("--auto merges at once in a project with CI/CD turned off, whose pipeline lists are forbidden", async () => {
+    glApiMock.mockImplementation(async (path: string) => {
+      if (path.includes("/pipelines"))
+        throw new AxiError("403 Forbidden", "FORBIDDEN");
+      if (path === `projects/${PID}`)
+        return {
+          builds_access_level: "disabled",
+          only_allow_merge_if_pipeline_succeeds: false,
+        };
+      if (path.endsWith("/merge"))
+        return mr({ state: "merged", merge_commit_sha: "abc123" });
+      return mr({ sha: NEW_HEAD, head_pipeline: null });
+    });
+    const out = await mrCommand(["merge", "42", "--auto"], ctx);
+    const put = glApiMock.mock.calls.find((c) => c[0].endsWith("/merge"))!;
+    expect(put[1].rawFields).not.toContain(`sha=${NEW_HEAD}`);
+    expect(out).toContain("abc123");
+    expect(out).not.toContain("gated_pipeline");
+  });
+
+  it("--auto keeps merging at once in a project that has never run a pipeline", async () => {
+    glApiMock.mockImplementation(async (path: string) => {
+      if (path === `projects/${PID}/merge_requests/42/pipelines?per_page=1`)
+        return [];
+      if (path === `projects/${PID}/pipelines?per_page=1`) return [];
+      if (path === `projects/${PID}`)
+        return { only_allow_merge_if_pipeline_succeeds: false };
+      if (path.endsWith("/merge"))
+        return mr({ state: "merged", merge_commit_sha: "abc123" });
+      return mr({ sha: NEW_HEAD, head_pipeline: null });
+    });
+    const out = await mrCommand(["merge", "42", "--auto"], ctx);
+    const put = glApiMock.mock.calls.find((c) => c[0].endsWith("/merge"))!;
+    expect(put[1].rawFields).not.toContain(`sha=${NEW_HEAD}`);
+    expect(out).toContain("abc123");
+    expect(out).not.toContain("gated_pipeline");
+  });
+
+  it("--auto accepts a merged-results pipeline whose merge commit carries the head", async () => {
+    glApiResultMock.mockImplementation(async (path: string) =>
+      path === `projects/${PID}/repository/commits/${MERGE_REF}`
+        ? {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              id: MERGE_REF,
+              parent_ids: [OLD_HEAD, NEW_HEAD],
+            }),
+          }
+        : { exitCode: 1, stderr: "404 Not Found", stdout: "" },
+    );
+    glApiMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/merge")) return mr({ state: "opened" });
+      return mr({
+        sha: NEW_HEAD,
+        head_pipeline: {
+          id: 102,
+          sha: MERGE_REF,
+          ref: "refs/merge-requests/42/merge",
+          status: "running",
+        },
+      });
+    });
+    const out = await mrCommand(["merge", "42", "--auto"], ctx);
+    expect(out).toContain("gated_pipeline: 102");
+    expect(out).toContain(`gated_sha: ${NEW_HEAD}`);
+  });
+
+  it("--auto keeps waiting, then refuses, when a stale merged-results pipeline's merge commit is gone", async () => {
+    glApiResultMock.mockResolvedValue({
+      exitCode: 1,
+      stderr: "404 Commit Not Found",
+      stdout: "",
+    });
+    glApiMock.mockImplementation(async (path: string) => {
+      if (path === `projects/${PID}`) return { builds_access_level: "enabled" };
+      if (path.endsWith("/merge")) return mr({ state: "merged" });
+      return mr({
+        sha: NEW_HEAD,
+        head_pipeline: {
+          id: 100,
+          sha: MERGE_REF,
+          ref: "refs/merge-requests/42/merge",
+          status: "success",
+        },
+      });
+    });
+    const err = await mrCommand(["merge", "42", "--auto"], ctx).catch(
+      (e: unknown) => e,
+    );
+    expect((err as AxiError).code).toBe("TIMEOUT");
+    expect(
+      glApiMock.mock.calls.some((c) => String(c[0]).endsWith("/merge")),
+    ).toBe(false);
+  });
+
+  it("--auto --sha fails with CONFLICT at once when the pinned sha is not the current head", async () => {
+    glApiMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/merge")) return mr({ state: "merged" });
+      if (path === `projects/${PID}/pipelines?per_page=1`)
+        return [{ id: 7, sha: OLD_HEAD, ref: "main", status: "success" }];
+      if (path.endsWith("/pipelines?per_page=1")) return [];
+      return mr({ sha: NEW_HEAD, head_pipeline: null });
+    });
+    const err = await mrCommand(
+      ["merge", "42", "--auto", "--sha", OLD_HEAD],
+      ctx,
+    ).catch((e: unknown) => e);
+    expect((err as AxiError).code).toBe("CONFLICT");
+    expect((err as AxiError).message).toContain(OLD_HEAD);
+    expect((err as AxiError).suggestions.join("\n")).not.toContain(
+      `--sha ${NEW_HEAD}`,
+    );
+    expect(
+      glApiMock.mock.calls.some((c) => String(c[0]).endsWith("/merge")),
+    ).toBe(false);
+    expect(
+      glApiMock.mock.calls.filter(
+        (c) => c[0] === `projects/${PID}/merge_requests/42`,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("--auto fails with CONFLICT when the head moves past the gated sha before the merge", async () => {
+    glApiMock.mockResolvedValueOnce(gatedMr()); // state check
+    glApiMock.mockRejectedValueOnce(
+      new AxiError("SHA does not match HEAD of source branch", "CONFLICT"),
+    ); // merge PUT
+    const err = await mrCommand(["merge", "42", "--auto"], ctx).catch(
+      (e: unknown) => e,
+    );
+    expect((err as AxiError).code).toBe("CONFLICT");
+    expect((err as AxiError).message).toContain(NEW_HEAD);
+    expect((err as AxiError).suggestions.join("\n")).toContain(
+      "glab-axi mr merge 42 --auto",
+    );
   });
 
   it("rejects --auto combined with --rebase", async () => {
@@ -1449,6 +1795,31 @@ describe("mr merge failure diagnosis (AXI clause 6 + 9)", () => {
     expect(err.message).not.toContain("the authenticated account");
     expect(err.suggestions.join("\n")).toContain("Re-authenticate");
     expect(err.suggestions.join("\n")).toContain("merge rights");
+  });
+
+  it("does not read a 401 inside a /user 500 body as an auth failure", async () => {
+    glApiMock.mockResolvedValueOnce({
+      iid: 1,
+      state: "opened",
+      source_branch: "feat",
+      target_branch: "main",
+    });
+    glApiMock.mockRejectedValueOnce(
+      new AxiError(
+        "GitLab authentication required for this host",
+        "AUTH_REQUIRED",
+      ),
+    );
+    glApiResultMock.mockResolvedValueOnce({
+      exitCode: 1,
+      stdout: "",
+      stderr: "500 Internal Server Error (HTTP 500) request_id=7f401c2e",
+    });
+    const err = (await mrCommand(["merge", "1"], ctx).catch(
+      (e) => e,
+    )) as AxiError;
+    expect(err.code).toBe("UNKNOWN");
+    expect(err.message).toContain("token could not be reconfirmed");
   });
 
   it("reports an inconclusive result when /user has no username", async () => {

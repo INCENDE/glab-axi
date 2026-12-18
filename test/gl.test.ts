@@ -88,23 +88,23 @@ describe("gl error mapping", () => {
 
   // Regression: Node kills the child once its output passes maxBuffer, which
   // surfaced as a bare "exit 1" with no hint that the response was too big.
-  it("maps an output past the buffer to RESPONSE_TOO_LARGE with what to do", async () => {
+  it("maps an output past the buffer to OUTPUT_TOO_LARGE with what to do", async () => {
     mockSpawnError("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
     const err = await glRaw("projects/1/jobs/2/trace").catch(
       (e) => e as Error & { code: string; suggestions: string[] },
     );
-    expect(err.code).toBe("RESPONSE_TOO_LARGE");
-    expect(err.message).toContain("larger than the 20 MB");
+    expect(err.code).toBe("OUTPUT_TOO_LARGE");
+    expect(err.message).toContain("20 MB output limit");
     expect(err.suggestions.join("\n")).toContain("per_page and page");
   });
 
   it("maps an output past the buffer the same way for glApi and glApiResult", async () => {
     mockSpawnError("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
     await expect(glApi("projects/1/jobs")).rejects.toThrow(
-      "larger than the 20 MB",
+      "20 MB output limit",
     );
     await expect(glApiResult("projects/1/jobs")).rejects.toThrow(
-      "larger than the 20 MB",
+      "20 MB output limit",
     );
   });
 
@@ -270,5 +270,49 @@ describe("glApiList (X-Total plumbing)", () => {
       callback(error, '{"message":"404 Project Not Found"}', "");
     });
     await expect(glApiList("projects/1/issues")).rejects.toThrow();
+  });
+});
+
+describe("object-valued GitLab errors", () => {
+  it("recovers the HTTP status the CLI drops by replaying with -i", async () => {
+    const calls: string[][] = [];
+    execFileMock.mockImplementation((_cmd, args, _opts, callback) => {
+      calls.push(args);
+      const err = Object.assign(new Error("x"), { code: 1 });
+      if (args.includes("-i"))
+        callback(err, "HTTP/1.1 400 Bad Request\r\n\r\n", "json: oops");
+      else
+        callback(
+          err,
+          "",
+          "json: cannot unmarshal object into Go struct field .Message of type string",
+        );
+      return new EventEmitter() as unknown;
+    });
+    await expect(
+      glApi("projects/x/members", { method: "POST" }),
+    ).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      message: expect.stringContaining("with HTTP 400 and a validation error"),
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("reads the status a list call already fetched with -i, without a replay", async () => {
+    const calls: string[][] = [];
+    execFileMock.mockImplementation((_cmd, args, _opts, callback) => {
+      calls.push(args);
+      callback(
+        Object.assign(new Error("x"), { code: 1 }),
+        "HTTP/1.1 403 Forbidden\r\n\r\n",
+        "json: cannot unmarshal object into Go struct field .Message of type string",
+      );
+      return new EventEmitter() as unknown;
+    });
+    await expect(glApiList("projects/x/members")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: expect.stringContaining("with HTTP 403 and an error whose"),
+    });
+    expect(calls).toHaveLength(1);
   });
 });

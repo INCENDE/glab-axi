@@ -7,6 +7,7 @@ import {
   glNotInstalledError,
   mapGlError,
   outputTooLargeError,
+  UNMARSHAL_QUIRK,
   scrubTool,
 } from "./errors.js";
 import type { RepoContext } from "./context.js";
@@ -18,6 +19,13 @@ export interface ExecResult {
   stdout: string;
   stderr: string;
   exitCode: number;
+  /**
+   * The undecoded response, present only when the call asked for `binary`.
+   * On a binary call `stdout` is empty on success (decoding a large artifact
+   * as text is both wasteful and lossy); on failure it holds a bounded text
+   * prefix of the body for error mapping.
+   */
+  bytes?: Buffer;
 }
 
 export interface GlApiOptions {
@@ -56,11 +64,19 @@ export interface GlApiOptions {
   /** Extra HTTP headers: glab -H key:value. */
   headers?: string[];
   paginate?: boolean;
+  /**
+   * Capture stdout as undecoded bytes (`ExecResult.bytes`). Text decoding
+   * replaces every non-UTF-8 byte, so a binary response - a CI job artifact -
+   * cannot round-trip through a string.
+   */
+  binary?: boolean;
   ctx?: RepoContext;
 }
 
-/** The most output one child may print before Node kills it; see `execResult`. */
+/** The most output one text call may print before Node kills it; see `run`. */
 export const MAX_BUFFER_BYTES = 20 * 1024 * 1024;
+/** The same for a binary call, sized for CI artifacts. */
+const MAX_BINARY_BUFFER_BYTES = 1024 * 1024 * 1024;
 
 /** URL-encode a project's full namespace path for use as a REST :id. */
 export function projectId(ctx?: RepoContext): string {
@@ -162,16 +178,35 @@ function buildApiArgs(path: string, opts: GlApiOptions): string[] {
  * child's stdin. Every entry point goes through here so a caller cannot get
  * the argv-vs-stdin split wrong by reaching for `run` directly.
  */
-function runApi(
+async function runApi(
   path: string,
   opts: GlApiOptions,
   extraArgs: string[] = [],
 ): Promise<ExecResult> {
-  return run(
-    [...buildApiArgs(path, opts), ...extraArgs],
-    opts.ctx,
-    opts.body?.content ?? opts.stdinField?.value,
-  );
+  const args = [...buildApiArgs(path, opts), ...extraArgs];
+  const input = opts.body?.content ?? opts.stdinField?.value;
+  const result = await run(args, opts.ctx, input, opts.binary);
+  if (result.exitCode === 0 || !UNMARSHAL_QUIRK.test(result.stderr))
+    return result;
+  // The CLI drops both the status and the body of an object-valued error.
+  // A call already made with `-i` carries the status line; otherwise replay
+  // with `-i` to read it. Only a 4xx status is trusted, so a request GitLab
+  // did not reject is never re-reported.
+  // ponytail: a replay re-sends the request; harmless for a rejected 4xx.
+  const status =
+    clientErrorStatus(result.stdout) ??
+    (args.includes("-i")
+      ? undefined
+      : clientErrorStatus(
+          (await run([...args, "-i"], opts.ctx, input)).stdout,
+        ));
+  return status
+    ? { ...result, stderr: `${result.stderr.trim()} (HTTP ${status})` }
+    : result;
+}
+
+function clientErrorStatus(stdout: string): string | undefined {
+  return stdout.match(/^HTTP\/\S+ (4\d\d)\b/m)?.[1];
 }
 
 /**
@@ -185,20 +220,37 @@ export function errorBody(result: ExecResult): string {
 }
 
 /**
+ * The error-mapping view of a failed binary call: a bounded prefix of the body,
+ * and nothing at all when that prefix is not text - a partial artifact must not
+ * be pattern-matched or rendered as the error message.
+ */
+function failureText(out: Buffer): string {
+  const prefix = out.subarray(0, 65536);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(prefix, {
+      stream: true,
+    });
+  } catch {
+    return "";
+  }
+}
+
+/**
  * Translate an `execFile` outcome into an `ExecResult`. A child that never ran,
  * or whose output was cut off, resolves with a marker in `stderr` instead of
- * its own, for `throwIfNotRun` to turn into an actionable error rather than an
+ * its own, so the caller can turn it into an actionable error rather than an
  * opaque "UNKNOWN" one:
  * - `ENOENT`: the binary is not installed.
  * - `E2BIG`: the argument list was too long to spawn (e.g. a large
  *   --content/--value passed via `-f`).
- * - `MAXBUFFER`: the output passed `MAX_BUFFER_BYTES`, so Node killed the
+ * - `MAXBUFFER`: the output passed the call's `maxBuffer`, so Node killed the
  *   child and what it had printed is incomplete.
+ * A binary call's undecoded output lands in `bytes`; see `failureText`.
  */
 function execResult(
   error: Error | null,
-  stdout: string | undefined,
-  stderr: string | undefined,
+  out: string | Buffer | undefined,
+  stderr: string | Buffer | undefined,
 ): ExecResult {
   const code = (error as (Error & { code?: string | number }) | null)?.code;
   if (code === "ENOENT") return { stdout: "", stderr: "ENOENT", exitCode: 127 };
@@ -207,29 +259,50 @@ function execResult(
     return { stdout: "", stderr: "MAXBUFFER", exitCode: 1 };
   }
   const exitCode = error ? (typeof code === "number" ? code : 1) : 0;
-  return { stdout: stdout ?? "", stderr: stderr ?? "", exitCode };
+  const err = String(stderr ?? "");
+  if (Buffer.isBuffer(out)) {
+    return {
+      stdout: exitCode === 0 ? "" : failureText(out),
+      stderr: err,
+      exitCode,
+      bytes: out,
+    };
+  }
+  return { stdout: out ?? "", stderr: err, exitCode };
 }
 
-/** Throw for a child that never ran or whose output was cut off; see `execResult`. */
+/** Throw for a `glab` child that never ran; see `execResult`. */
 function throwIfNotRun(result: ExecResult): void {
   if (result.stderr === "ENOENT") throw glNotInstalledError();
   if (result.stderr === "E2BIG") throw argumentTooLargeError();
-  if (result.stderr === "MAXBUFFER") {
-    throw outputTooLargeError(MAX_BUFFER_BYTES);
-  }
 }
 
 function run(
   args: string[],
   ctx?: RepoContext,
   input?: string | Buffer,
+  binary = false,
 ): Promise<ExecResult> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    // ponytail: a binary response is buffered whole (up to the cap), not
+    // streamed to stdout; stream if artifacts ever outgrow it.
     const child = execFile(
       "glab",
       args,
-      { maxBuffer: MAX_BUFFER_BYTES, env: envFor(ctx) },
-      (error, stdout, stderr) => resolve(execResult(error, stdout, stderr)),
+      {
+        maxBuffer: binary ? MAX_BINARY_BUFFER_BYTES : MAX_BUFFER_BYTES,
+        env: envFor(ctx),
+        ...(binary ? { encoding: "buffer" as const } : {}),
+      },
+      (error, out: string | Buffer, stderr: string | Buffer) => {
+        const result = execResult(error, out, stderr);
+        if (result.stderr === "MAXBUFFER") {
+          const cap = binary ? MAX_BINARY_BUFFER_BYTES : MAX_BUFFER_BYTES;
+          reject(outputTooLargeError(cap / 1024 / 1024));
+          return;
+        }
+        resolve(result);
+      },
     );
     // Only write when a value was withheld from argv; a child that is not
     // expecting stdin must keep its inherited pipe untouched.

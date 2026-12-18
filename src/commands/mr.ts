@@ -306,7 +306,7 @@ flags{create}:
 flags{update,edit}:
   --title, --body or --body-file (aliases --description, --description-file), --label, --milestone <name>, --assignee <user>, --target-branch, --ready! (clear Draft), --draft! (mark Draft), --close!, --reopen!
 flags{merge}:
-  --method <merge|squash|rebase>, --merge!, --squash!, --rebase!, --auto! (merge when the pipeline succeeds), --remove-source-branch!/--delete-branch!, --body or --body-file (merge commit message); accepts an MR URL in place of the iid
+  --method <merge|squash|rebase>, --merge!, --squash!, --rebase!, --auto! (merge when the pipeline succeeds), --remove-source-branch!/--delete-branch!, --sha <commit> (merge only if the source head is still this full sha), --body or --body-file (merge commit message); accepts an MR URL in place of the iid
 flags{approve,unapprove}:
   (none) - GitLab models review as an approval plus discussion threads, so there is no \`mr review\`: approve/unapprove for the verdict, comment for feedback
 flags{checks}:
@@ -322,6 +322,8 @@ notes:
   An inline comment must sit on a line the MR added (--side new) or removed (--side old); GitLab cannot place a single line number on unchanged context. Pick the line from \`mr diff <iid> --full\`.
   merge with no method follows the MR's squash_on_merge (the project's squash option folded into the MR's own flag), so a project that squashes by default is squashed; --merge asks for a merge commit. It waits out GitLab's mergeability check on a just-created MR instead of failing on it.
   merge diagnoses a refusal (conflicts, draft, unresolved discussions, missing approvals, a pending pipeline, etc.) instead of passing through GitLab's opaque error, and suggests the command that clears it. A merge 401 is reported as FORBIDDEN only when GET /user reconfirms the account; a confirmed /user 401 remains AUTH_REQUIRED, and any other reconfirmation result is reported as inconclusive.
+  merge --auto gates on a pipeline for the MR's current head commit: when the MR or the project has run pipelines before, or the project requires a passing one, it waits up to 30s for a pipeline on that head (a push leaves the old head's pipeline in place until the new one starts) and refuses with TIMEOUT if none appears (for an MR whose CI rules run no pipeline, the error offers a deliberate merge pinned with --sha <head>), then pins the merge to that head and reports gated_pipeline and gated_sha. A project with CI/CD turned off, or that has never run a pipeline and does not require one, still merges at once.
+  merge --sha pins the merge to the head commit you verified (gh's --match-head-commit): if a push moved the source branch since, GitLab refuses the merge and it fails with CONFLICT instead of merging unverified code. An already-merged MR is a no-op only when its merged head matches the pin; otherwise it fails with CONFLICT naming both heads. It cannot be combined with --rebase, which replaces the head.
 examples:
   glab-axi mr list --state all --head feature-1 --limit 1
   glab-axi mr list --state merged --search "flaky test"
@@ -338,6 +340,7 @@ examples:
   glab-axi mr create --title "Add X" --source-branch feat --approvals-required 0 --remove-source-branch
   glab-axi mr merge 42 --squash --remove-source-branch
   glab-axi mr merge 42 --auto --squash
+  glab-axi mr merge 42 --squash --sha 0123456789abcdef0123456789abcdef01234567
   glab-axi mr update 42 --ready
   glab-axi mr threads 42 --unresolved
   glab-axi mr comment 42 --file src/app.ts --line 17 --body "Handle the null case"
@@ -812,6 +815,118 @@ async function waitForRebase(iid: number, ctx?: RepoContext): Promise<Json> {
   );
 }
 
+// How long `mr merge --auto` waits for a pipeline to appear on a fresh head.
+const PIPELINE_GATE_POLL_INTERVAL_MS = 2000;
+const PIPELINE_GATE_POLL_MAX_ATTEMPTS = 15; // ~30s
+
+interface PipelineGate {
+  id: number;
+  sha: string;
+}
+
+/**
+ * The MR's head pipeline, but only when it ran on the MR's CURRENT head.
+ *
+ * `head_pipeline` is not cleared by a push: right after a force-push it still
+ * names the pipeline that ran on the previous head until GitLab creates the new
+ * one. A merged-results or merge-train pipeline runs on a synthetic merge commit
+ * instead of the head itself, so it counts when that commit's parents include
+ * the head.
+ */
+async function headPipelineOf(
+  mr: Json,
+  ctx?: RepoContext,
+): Promise<PipelineGate | undefined> {
+  const head = mr.sha;
+  const p = mr.head_pipeline;
+  if (typeof head !== "string" || typeof p?.id !== "number") return undefined;
+  if (p.sha === head) return { id: p.id, sha: head };
+  if (
+    typeof p.sha === "string" &&
+    /^refs\/merge-requests\/\d+\/(?:merge|train)$/.test(String(p.ref ?? ""))
+  ) {
+    const res = await glApiResult(
+      `projects/${projectId(ctx)}/repository/commits/${p.sha}`,
+      { ctx },
+    );
+    if (
+      res.exitCode === 0 &&
+      (JSON.parse(res.stdout).parent_ids ?? []).includes(head)
+    )
+      return { id: p.id, sha: head };
+  }
+  return undefined;
+}
+
+/**
+ * Whether this MR's merge should wait for a pipeline: the MR has run pipelines
+ * before, the project has run any pipeline (a fresh MR's first pipeline starts
+ * only after the MR exists), or the project refuses merges without a passing
+ * one. A project with CI/CD turned off can run no pipeline (and denies the
+ * pipeline lists), and a project that has never run one keeps GitLab's own
+ * immediate auto-merge.
+ */
+async function expectsPipeline(
+  mr: Json,
+  iid: number,
+  ctx?: RepoContext,
+): Promise<boolean> {
+  const project = await glApi<Json>(`projects/${projectId(ctx)}`, { ctx });
+  if (
+    project.builds_access_level === "disabled" ||
+    project.jobs_enabled === false
+  )
+    return false;
+  if (mr.head_pipeline || project.only_allow_merge_if_pipeline_succeeds)
+    return true;
+  for (const path of [
+    `${mrPath(ctx, iid, "/pipelines")}?per_page=1`,
+    `projects/${projectId(ctx)}/pipelines?per_page=1`,
+  ]) {
+    if ((await glApi<Json[]>(path, { ctx })).length > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Find the pipeline `mr merge --auto` is gated on. GitLab's auto-merge treats a
+ * head with no pipeline yet as nothing to wait for and merges it at once, so
+ * after a push the merge would land an untested head. When the MR is expected
+ * to run pipelines, wait briefly for one on the current head and refuse if none
+ * appears. Returns the freshest MR snapshot read along the way.
+ */
+async function awaitHeadPipeline(
+  mr: Json,
+  iid: number,
+  ctx?: RepoContext,
+): Promise<{ mr: Json; gate?: PipelineGate }> {
+  const gate = await headPipelineOf(mr, ctx);
+  if (gate) return { mr, gate };
+  if (!(await expectsPipeline(mr, iid, ctx))) return { mr };
+  let latest = mr;
+  for (let attempt = 0; attempt < PIPELINE_GATE_POLL_MAX_ATTEMPTS; attempt++) {
+    await sleep(PIPELINE_GATE_POLL_INTERVAL_MS);
+    latest = await glApi<Json>(mrPath(ctx, iid), { ctx });
+    const found = await headPipelineOf(latest, ctx);
+    if (found) return { mr: latest, gate: found };
+  }
+  const r = repoFlag({ domain: "mr", action: "merge", repo: ctx });
+  const head = latest.sha;
+  throw new AxiError(
+    `Merge request !${iid} was not set to auto-merge: no pipeline started on its head ${String(head ?? "unknown")} within ${(PIPELINE_GATE_POLL_INTERVAL_MS * PIPELINE_GATE_POLL_MAX_ATTEMPTS) / 1000}s, and merging now would merge an untested commit`,
+    "TIMEOUT",
+    [
+      `Run \`glab-axi mr checks ${iid}${r}\` to see whether a pipeline has started`,
+      `Re-run \`glab-axi mr merge ${iid} --auto${r}\` with the same flags once a pipeline exists on that head`,
+      ...(typeof head === "string"
+        ? [
+            `If this merge request runs no pipeline at all (its CI rules skip it), merge it deliberately pinned to the head with \`glab-axi mr merge ${iid} --sha ${head}${r}\``,
+          ]
+        : []),
+    ],
+  );
+}
+
 /**
  * GitLab computes whether an MR can merge in the background, and refuses a
  * merge while it is still doing so - the usual state of an MR created a moment
@@ -944,7 +1059,7 @@ async function diagnoseMergeAuthFailure(
     return inconclusive();
   }
   if (who.exitCode !== 0) {
-    if (/401|unauthorized/i.test(errorBody(who))) {
+    if (/HTTP 401|unauthorized/i.test(errorBody(who))) {
       return new AxiError(
         "GitLab authentication required for this host",
         "AUTH_REQUIRED",
@@ -1031,6 +1146,7 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
     takeBoolFlag(args, "--remove-source-branch") ||
     takeBoolFlag(args, "--delete-branch");
   const auto = takeBoolFlag(args, "--auto");
+  const sha = takeFlag(args, "--sha");
   const body = takeBody(args);
   // Resolve the MR reference the same way the read paths do (a bare IID or a
   // full MR URL that carries its own host/project), so `mr merge` and `mr view`
@@ -1070,10 +1186,37 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
       "VALIDATION_ERROR",
     );
   }
+  if (sha !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) {
+    throw new AxiError(
+      "--sha must be the full head commit SHA (40 or 64 lowercase hex characters) the merge is pinned to",
+      "VALIDATION_ERROR",
+      [
+        `Run \`glab-axi mr view ${iid} --full${repoFlag({ domain: "mr", action: "merge", repo: ctx })}\` to read the head sha`,
+      ],
+    );
+  }
+  // A rebase rewrites the head commit, so a sha verified before it can never
+  // match the head the merge would see.
+  if (sha !== undefined && method === "rebase") {
+    throw new AxiError(
+      "--sha cannot be combined with --rebase (the rebase replaces the pinned head commit)",
+      "VALIDATION_ERROR",
+      ["Rebase first, verify the new head, then merge with --sha <new-head>"],
+    );
+  }
 
   // Idempotent: already merged is a no-op.
   const mr = await glApi<Json>(mrPath(ctx, iid), { ctx });
   if ((mr.state ?? "") === "merged") {
+    if (sha !== undefined && mr.sha !== sha) {
+      throw new AxiError(
+        `Merge request !${iid} is already merged at head ${String(mr.sha ?? "unknown")}, not the pinned ${sha}`,
+        "CONFLICT",
+        [
+          `Run \`glab-axi mr view ${iid} --full${repoFlag({ domain: "mr", action: "merge", repo: ctx })}\` to inspect what was merged`,
+        ],
+      );
+    }
     return renderOutput([
       renderDetail(
         "merge_request",
@@ -1102,6 +1245,21 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
 
   // rebase is asynchronous: kick it off, poll to completion, THEN merge.
   let mergeSnapshot = mr;
+  let gate: PipelineGate | undefined;
+  if (auto) {
+    if (sha !== undefined && mr.sha !== sha) {
+      const r = repoFlag({ domain: "mr", action: "merge", repo: ctx });
+      throw new AxiError(
+        `Merge request !${iid} was not set to auto-merge: its source branch head is ${String(mr.sha ?? "unknown")}, not the pinned ${sha}`,
+        "CONFLICT",
+        [
+          `Run \`glab-axi mr checks ${iid}${r}\` to verify the current head, then merge again with --sha <new-head>`,
+          `If ${sha} was just pushed, GitLab may not have recorded it on the merge request yet: re-run \`glab-axi mr merge ${iid} --auto --sha ${sha}${r}\` in a few seconds, which then waits for its pipeline`,
+        ],
+      );
+    }
+    ({ mr: mergeSnapshot, gate } = await awaitHeadPipeline(mr, iid, ctx));
+  }
   if (method === "rebase") {
     await glApi<Json>(mrPath(ctx, iid, "/rebase"), { method: "PUT", ctx });
     mergeSnapshot = await waitForRebase(iid, ctx);
@@ -1122,10 +1280,16 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
   if (squash) fields.push("squash=true");
   else if (method === "merge") fields.push("squash=false");
   if (removeSource) fields.push("should_remove_source_branch=true");
-  // Auto-merge: GitLab merges once the head pipeline succeeds. If there is no
-  // pipeline (or it already passed) GitLab merges immediately instead.
+  // Auto-merge: GitLab merges once the head pipeline succeeds. If the head has
+  // no pipeline (or it already passed) GitLab merges immediately instead, which
+  // is why awaitHeadPipeline gates it first.
   if (auto) fields.push("merge_when_pipeline_succeeds=true");
   if (body !== undefined) rawFields.push(`merge_commit_message=${body}`);
+  // GitLab refuses the merge (409) unless the source branch head is still this
+  // commit, so a push landing after verification cannot be merged unverified.
+  // Auto-merge pins the head its gate pipeline ran on the same way.
+  const pin = sha ?? gate?.sha;
+  if (pin !== undefined) rawFields.push(`sha=${pin}`);
 
   let merged: Json;
   try {
@@ -1136,11 +1300,33 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
       ctx,
     });
   } catch (err) {
+    // A moved head is the pin doing its job; report it as such rather than
+    // letting mergeBlocker attribute it to whatever state the MR is in.
+    if (
+      pin !== undefined &&
+      err instanceof AxiError &&
+      /SHA does not match HEAD/i.test(err.message)
+    ) {
+      const r = repoFlag({ domain: "mr", action: "merge", repo: ctx });
+      throw new AxiError(
+        sha !== undefined
+          ? `Merge request !${iid} was not merged: its source branch head is not the pinned ${sha} (${err.message})`
+          : `Merge request !${iid} was not set to auto-merge: its source branch moved past ${pin}, the head pipeline ${gate?.id} ran on (${err.message})`,
+        "CONFLICT",
+        [
+          sha !== undefined
+            ? `Run \`glab-axi mr checks ${iid}${r}\` to verify the new head, then merge again with --sha <new-head>`
+            : `Re-run \`glab-axi mr merge ${iid} --auto${r}\` to gate on the new head's pipeline`,
+        ],
+      );
+    }
     throw await explainMergeFailure(err, mergeSnapshot, iid, ctx);
   }
   const help = renderHelp(
     getSuggestions({ domain: "mr", action: "merge", id: iid, repo: ctx }),
   );
+  const gated = gate ? { gated_pipeline: gate.id, gated_sha: gate.sha } : {};
+  const gatedFields = gate ? [field("gated_pipeline"), field("gated_sha")] : [];
 
   // Report the squash the server will apply, not the one requested: a project
   // that always squashes overrides squash=false.
@@ -1162,6 +1348,7 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
           merge_when_pipeline_succeeds:
             merged.merge_when_pipeline_succeeds === true ? "yes" : "no",
           squash: squashed ? "yes" : "no",
+          ...gated,
         },
         [
           field("iid"),
@@ -1169,6 +1356,7 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
           field("auto_merge"),
           field("merge_when_pipeline_succeeds"),
           field("squash"),
+          ...gatedFields,
         ],
       ),
       help,
@@ -1184,12 +1372,14 @@ async function mrMerge(args: string[], ctx?: RepoContext): Promise<string> {
         method: method === "rebase" ? "rebase" : squashed ? "squash" : "merge",
         merge_commit_sha:
           merged.merge_commit_sha ?? merged.squash_commit_sha ?? null,
+        ...gated,
       },
       [
         field("iid"),
         field("state"),
         field("method"),
         field("merge_commit_sha"),
+        ...gatedFields,
       ],
     ),
     help,

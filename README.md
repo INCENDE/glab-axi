@@ -248,11 +248,11 @@ Every response ends with `help:` hints for logical next steps. Run `glab-axi --h
 | `project` | view / list / create / delete (`view` includes the numeric id and the merge settings; `delete` names its target and requires `--yes`) |
 | `repo`    | commits / file / compare (read the project's git contents without cloning) / create-file / create-branch (write them) |
 | `label`   | list / create / edit / delete |
-| `variable`| list / get / set / delete (plain, unmasked CI/CD variables) |
+| `variable`| list / get / set / delete (plain, unmasked CI/CD variables; `list` hides values unless `--show-values` is passed) |
 | `secret`  | list / set / delete (masked & protected CI/CD variables; `list` never reveals values) |
 | `release` | list / view / create / edit / delete |
 | `package` | list (the project's package registry, newest first; filter by name, version, and type) |
-| `snippet` | list / view / create / edit / delete (multi-file personal snippets; host-scoped, by global id) |
+| `snippet` | list / view / create / edit / delete (multi-file personal snippets by global id, host-scoped; an explicit `-R [host/]group/project` targets that project's snippets) |
 | `upload`  | upload a file and return its embed markdown/url/alt (binary-safe; for embedding evidence in issues and MRs) |
 | `runner`  | list / view (introspect the runners that serve a project; executor type is not exposed by the API) |
 | `search`  | issues / mrs / projects (`--group` narrows to a group) |
@@ -278,7 +278,7 @@ The HOST layers on top of that project resolution, in priority order: `--host <h
 
 `mr view`, `mr merge`, `mr checks`, and `mr diff` also accept a full merge request URL in place of the IID (e.g. `glab-axi mr view https://gitlab.example.com/group/project/-/merge_requests/42`); the URL's own host/project target the request, unless an explicit `-R` flag overrides it.
 
-`mr view --reviews` adds approval state (who approved, approvals given/required) and discussion-thread resolution counts. `mr threads <iid> [--unresolved] [--full]` lists each discussion thread with its id, resolved state, `file:line` position, and comments; `mr comment <iid> --file <path> --line <n> [--side new|old]` opens an inline thread on a line the MR adds (`new`, the default) or removes (`old`) - GitLab rejects any other position, and the error says how to pick a valid line; `mr resolve` / `mr unresolve <iid> <thread-id>` are idempotent (`already: yes` when nothing changed). `mr diff` prints a bounded per-file summary (path, status, `+`/`-` line counts) by default; `--full` emits the complete reconstructed unified diff. `mr merge --auto` sets GitLab's merge-when-pipeline-succeeds: it merges immediately if there is no pipeline (or it already passed), otherwise it defers and reports the scheduled state instead of a merge commit SHA; it cannot combine with `--rebase`. When GitLab refuses a merge, the error names the specific cause (conflicts, a draft MR, unresolved discussions, missing approvals, a pipeline that hasn't passed, and so on) plus the command that clears it, instead of GitLab's opaque "Branch cannot be merged". `mr list` and `mr view` accept the same `--jq`/`--json` escape hatches as `api` (see below).
+`mr view --reviews` adds approval state (who approved, approvals given/required) and discussion-thread resolution counts. `mr threads <iid> [--unresolved] [--full]` lists each discussion thread with its id, resolved state, `file:line` position, and comments; `mr comment <iid> --file <path> --line <n> [--side new|old]` opens an inline thread on a line the MR adds (`new`, the default) or removes (`old`) - GitLab rejects any other position, and the error says how to pick a valid line; `mr resolve` / `mr unresolve <iid> <thread-id>` are idempotent (`already: yes` when nothing changed). `mr diff` prints a bounded per-file summary (path, status, `+`/`-` line counts) by default; `--full` emits the complete reconstructed unified diff. `mr merge --auto` sets GitLab's merge-when-pipeline-succeeds, gated on a pipeline for the MR's current head: when the project has CI/CD turned on and the MR or the project has run pipelines before, or the project requires one, it waits up to 30 seconds for a pipeline on that head (a fresh push has none yet) and fails with `TIMEOUT` without merging if none appears (for an MR whose CI rules run no pipeline, the error offers a deliberate merge pinned with `--sha <head>`), then pins the merge to that head and reports `gated_pipeline` and `gated_sha`. It merges immediately if that pipeline already passed or the project has CI/CD turned off or has never run a pipeline and does not require one, otherwise it defers and reports the scheduled state instead of a merge commit SHA; it cannot combine with `--rebase`. `mr merge --sha <commit>` pins the merge to the head commit you verified: if a push moved the source branch since, GitLab refuses it and the command fails with `CONFLICT` instead of merging unverified code; an already-merged MR counts as done only when its merged head matches the pin, otherwise it also fails with `CONFLICT` (it also cannot combine with `--rebase`, which replaces the head). When GitLab refuses a merge, the error names the specific cause (conflicts, a draft MR, unresolved discussions, missing approvals, a pipeline that hasn't passed, and so on) plus the command that clears it, instead of GitLab's opaque "Branch cannot be merged". `mr list` and `mr view` accept the same `--jq`/`--json` escape hatches as `api` (see below).
 
 ```sh
 # explicit host + project
@@ -354,6 +354,20 @@ glab-axi api POST projects/{project}/labels --raw-field name=urgent --raw-field 
 glab-axi api projects/{project}/pipelines --paginate
 ```
 
+To send an array parameter (`scopes`, `assignee_ids`, `iids`, `labels`, ...), name the key with `[]` and repeat it.
+A GET carries every value in the query string; any other method sends all the parameters as a JSON body in which each `key[]` becomes a real array, and `--field` values keep their inferred types:
+
+```sh
+glab-axi api PUT projects/{project}/issues/7 --field "assignee_ids[]=12" --field "assignee_ids[]=34"
+glab-axi api projects/{project}/issues --field "iids[]=1" --field "iids[]=2"
+```
+
+A name with brackets, such as `position[base_sha]`, is sent as a nested JSON object on every method except GET and HEAD (those keep the name in the query string). `--raw-field` values stay strings. `--field` infers numbers, booleans, and null, and a value that starts with `{` or `[` is parsed as JSON. A complete JSON body goes through `--input <file>`, or `--input -` to read stdin. The `graphql` path keeps the wrapped CLI's encoding, with fields becoming `variables`. Do not combine `--input` with `--field` or `--raw-field`.
+
+```sh
+glab-axi api POST projects/{project}/merge_requests/5/draft_notes --input note.json
+```
+
 By default `api` emits TOON with noisy fields stripped. To pull a single field or feed the response to your own tooling, use `--jq` or `--raw`, which both operate on the raw, unmodified JSON:
 
 ```sh
@@ -362,7 +376,13 @@ glab-axi api projects/{project}/merge_requests/5 --jq .sha             # head SH
 glab-axi api projects/{project} --raw | jq .default_branch
 ```
 
-`--jq <expr>` applies a jq expression (raw output, like `jq -r`) and needs the `jq` binary on `PATH`; `--raw` (alias `--json`) prints the JSON response verbatim and needs nothing. When both are passed, `--jq` wins.
+`--jq <expr>` applies a jq expression (raw output, like `jq -r`) and needs the `jq` binary on `PATH`; `--raw` (alias `--json`) writes the response body byte for byte and needs nothing. When both are passed, `--jq` wins.
+
+Because `--raw` does not decode the body, a binary response such as a CI job artifact comes through intact when you redirect stdout to a file:
+
+```sh
+glab-axi api projects/{project}/jobs/123/artifacts/app.aab --raw > app.aab
+```
 
 The GitLab CLI's own short flags work too (`-X POST`, `-F key=value`, `-f key=value`, `-H 'Key: value'`), and `:id` fills in like `{project}`, honouring `-R`. Any other flag, or a stray positional after the path, is rejected rather than dropped: a parameter that silently goes missing answers for the wrong query at exit 0.
 

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { encode } from "@toon-format/toon";
 import { glApiResult, projectId, errorBody, type Json } from "../gl.js";
 import { AxiError, mapGlError } from "../errors.js";
@@ -5,6 +6,8 @@ import type { RepoContext } from "../context.js";
 import { hasFlag } from "../args.js";
 import { applyJq } from "../machine.js";
 import { cleanBody } from "../body.js";
+import { readStdin } from "../stdin.js";
+import { setRawOutput } from "../rawout.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -12,7 +15,7 @@ import { cleanBody } from "../body.js";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
 
-type ValueKind = "field" | "rawField" | "header" | "method" | "jq";
+type ValueKind = "field" | "rawField" | "header" | "method" | "jq" | "input";
 
 /**
  * Flags that take a value, keyed by every spelling accepted, including the
@@ -30,6 +33,7 @@ const VALUE_FLAGS: Record<string, ValueKind> = {
   "--method": "method",
   "-X": "method",
   "--jq": "jq",
+  "--input": "input",
 };
 
 /** What a missing value looks like, for the error that asks for it. */
@@ -39,6 +43,7 @@ const VALUE_EXAMPLES: Record<ValueKind, string> = {
   header: "'Key: value'",
   method: "POST",
   jq: "'.state'",
+  input: "body.json",
 };
 
 const BOOL_FLAGS = new Set(["--paginate", "--raw", "--json"]);
@@ -48,6 +53,7 @@ interface ApiArgs {
   fields: string[];
   rawFields: string[];
   headers: string[];
+  inputs: string[];
   methodFlag?: string;
   jqExpr?: string;
   paginate: boolean;
@@ -67,6 +73,7 @@ function parseApiArgs(args: string[]): ApiArgs {
     fields: [],
     rawFields: [],
     headers: [],
+    inputs: [],
     paginate: false,
     raw: false,
   };
@@ -96,11 +103,18 @@ function parseApiArgs(args: string[]): ApiArgs {
         `Unknown flag for \`glab-axi api\`: ${name}`,
         "VALIDATION_ERROR",
         [
-          "Valid flags for `glab-axi api`: --field/-F, --raw-field/-f, --header/-H, --method/-X, --paginate, --jq, --raw/--json",
+          "Valid flags for `glab-axi api`: --field/-F, --raw-field/-f, --header/-H, --method/-X, --input, --paginate, --jq, --raw/--json",
         ],
       );
     }
     const value = eq === -1 ? args[++i] : arg.slice(eq + 1);
+    if ((value === undefined || value === "") && kind === "input") {
+      throw new AxiError(
+        "--input requires a file path or -",
+        "VALIDATION_ERROR",
+        INPUT_HINT,
+      );
+    }
     if (value === undefined || value === "") {
       throw new AxiError(
         `Missing value for \`${name}\` in \`glab-axi api\``,
@@ -113,6 +127,7 @@ function parseApiArgs(args: string[]): ApiArgs {
     if (kind === "field") out.fields.push(value);
     else if (kind === "rawField") out.rawFields.push(value);
     else if (kind === "header") out.headers.push(value);
+    else if (kind === "input") out.inputs.push(value);
     else if (kind === "jq") out.jqExpr = value;
     else out.methodFlag = value.toUpperCase();
   }
@@ -154,19 +169,39 @@ path:
   URL-encoded project id, e.g. projects/{project}/members → projects/group%2Fproject/members.
   :id is accepted as an alias for {project}.
 flags:
-  --field/-F <k=v>      typed parameter (numbers/bools/null inferred), repeatable
-  --raw-field/-f <k=v>  raw string parameter, repeatable
+  --field/-F <k=v>      typed parameter (numbers/bools/null inferred; { or [ is JSON), repeatable
+  --raw-field/-f <k=v>  raw string parameter, never parsed as JSON, repeatable
+  --input <file|->      JSON request body from a file, or - for stdin
   --header/-H <k:v>     extra HTTP header, repeatable
   --method/-X <method>  HTTP method, as an alternative to the positional
   --paginate            follow pagination and aggregate all pages
   --jq <expr>           extract a value from the raw JSON via jq (-r); takes precedence over --raw
-  --raw, --json         print the raw JSON response verbatim instead of TOON
+  --raw, --json         write the response body verbatim instead of TOON, byte for byte (redirect a binary such as a job artifact to a file)
+arrays:
+  Name a key with [] (key[]=value) and repeat it to send an array, e.g. scopes,
+  assignee_ids, iids or labels. A GET sends key[]= in the query string; any
+  other method sends all parameters as a JSON body with each key[] collected
+  into a real array (--field values keep their inferred types).
+nested:
+  A bracket name (position[base_sha]) is a nested JSON object on every method
+  except GET and HEAD, which keep it as a query parameter. --field
+  position[new_line]=85 sends a number; the same --raw-field sends the string
+  "85". --field position={...} sends that JSON object. --raw-field does not
+  parse JSON. --input cannot be combined with --field or --raw-field.
+  The graphql path keeps the wrapped CLI's encoding, with fields becoming variables.
+ids:
+  --field user_id=12 sends the number 12. An endpoint whose parameter is a
+  string (comma-separated ids, e.g. projects/{project}/invitations) needs
+  --raw-field user_id=12 instead.
 notes:
   Any other flag, or a second positional after the path, is rejected rather than dropped: a parameter that silently goes missing answers for the wrong query.
 examples:
   glab-axi api projects/{project}/members
   glab-axi api GET projects/{project}/merge_requests --field state=opened
   glab-axi api POST projects/{project}/issues --raw-field title="Bug" --raw-field description="Details"
+  glab-axi api PUT projects/{project}/issues/7 --field "assignee_ids[]=12" --field "assignee_ids[]=34"
+  glab-axi api projects/{project}/issues --field "iids[]=1" --field "iids[]=2"
+  glab-axi api POST projects/{project}/merge_requests/5/draft_notes --input note.json
   glab-axi api projects/{project}/merge_requests/5 --jq .state
   glab-axi api projects/{project} --raw`;
 
@@ -212,6 +247,222 @@ function stripNoisyFields(obj: Json, depth = 0): Json {
     return cleaned;
   }
   return obj;
+}
+
+// ---------------------------------------------------------------------------
+// Array parameters
+// ---------------------------------------------------------------------------
+
+const ARRAY_KEY = /^(.+)\[\]$/;
+
+function splitParam(flag: string, param: string): [string, string] {
+  const eq = param.indexOf("=");
+  if (eq <= 0) {
+    throw new AxiError(
+      `${flag} must be key=value: ${param}`,
+      "VALIDATION_ERROR",
+    );
+  }
+  return [param.slice(0, eq), param.slice(eq + 1)];
+}
+
+/** Infer a --field value's type the way the wrapped CLI does for -F. */
+function typedValue(value: string): unknown {
+  if (value.startsWith("@")) {
+    const file = value.slice(1);
+    return readFileSync(file === "-" ? 0 : file, "utf8");
+  }
+  if (/^[+-]?\d+$/.test(value)) return Number(value);
+  if (value === "true") return true;
+  if (value === "false") return false;
+  if (value === "null") return null;
+  return value;
+}
+
+/** True when a --field value must be parsed as JSON. Same rule for every name. */
+function isJsonField(raw: string, typed: boolean): boolean {
+  return typed && (raw.startsWith("{") || raw.startsWith("["));
+}
+
+function jsonErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : "invalid JSON";
+}
+
+/**
+ * A --field value that starts with { or [ is JSON. --raw-field never calls
+ * this: its text stays a literal string, even when it looks like JSON.
+ */
+function jsonFieldValue(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    throw new AxiError(
+      `--field value is not valid JSON: ${jsonErrorMessage(err)}`,
+      "VALIDATION_ERROR",
+      ["Use --raw-field to send the text as a literal string"],
+    );
+  }
+}
+
+function paramValue(raw: string, typed: boolean): unknown {
+  if (isJsonField(raw, typed)) return jsonFieldValue(raw);
+  return typed ? typedValue(raw) : raw;
+}
+
+interface KeySegment {
+  name: string;
+  array: boolean;
+}
+
+function invalidParam(key: string): never {
+  throw new AxiError(`invalid parameter name: ${key}`, "VALIDATION_ERROR", [
+    "Use key, key[] or key[child], or send the body with --input <file>",
+  ]);
+}
+
+/** Split `scopes[]` or `position[base_sha]` into segments. A plain key is one. */
+function parseKey(key: string): KeySegment[] {
+  if (!key.includes("[")) return [{ name: key, array: false }];
+  const segments: KeySegment[] = [];
+  let i = 0;
+  while (i < key.length) {
+    if (key[i] === "[") {
+      if (segments.length === 0) invalidParam(key);
+      const end = key.indexOf("]", i);
+      if (end === -1) invalidParam(key);
+      const inner = key.slice(i + 1, end);
+      if (inner === "") {
+        if (segments[segments.length - 1].array) invalidParam(key);
+        segments[segments.length - 1].array = true;
+      } else if (inner.includes("[")) {
+        invalidParam(key);
+      } else {
+        segments.push({ name: inner, array: false });
+      }
+      i = end + 1;
+      continue;
+    }
+    const next = key.indexOf("[", i);
+    const name = next === -1 ? key.slice(i) : key.slice(i, next);
+    if (!name || segments.length > 0) invalidParam(key);
+    segments.push({ name, array: false });
+    i = next === -1 ? key.length : next;
+  }
+  if (segments.length === 0) invalidParam(key);
+  return segments;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function paramConflict(name: string): never {
+  throw new AxiError(
+    `parameter ${name} is both a value and a nested field`,
+    "VALIDATION_ERROR",
+    [
+      "Send one JSON object with --field key={...}, or send the body with --input <file>",
+    ],
+  );
+}
+
+function assignParam(
+  root: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  const segments = parseKey(key);
+  let container = root;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const last = i === segments.length - 1;
+    const existing = container[seg.name];
+    if (!last && seg.array) {
+      // shortcut: array-of-object names (variables[][key]) are rejected, use --input for that shape.
+      throw new AxiError(
+        `parameter ${key} nests inside an array; send that body with --input <file>`,
+        "VALIDATION_ERROR",
+      );
+    }
+    if (last && seg.array) {
+      if (existing === undefined) {
+        container[seg.name] = [value];
+        return;
+      }
+      if (!Array.isArray(existing)) paramConflict(seg.name);
+      existing.push(value);
+      return;
+    }
+    if (last) {
+      if (isRecord(existing) || Array.isArray(existing))
+        paramConflict(seg.name);
+      container[seg.name] = value;
+      return;
+    }
+    if (existing === undefined) {
+      const next: Record<string, unknown> = Object.create(null);
+      container[seg.name] = next;
+      container = next;
+      continue;
+    }
+    if (!isRecord(existing)) paramConflict(seg.name);
+    container = existing;
+  }
+}
+
+function isQueryMethod(method: string): boolean {
+  return method === "GET" || method === "HEAD";
+}
+
+function needsStructuredEncode(
+  method: string,
+  params: ReadonlyArray<readonly [string, string, boolean]>,
+): boolean {
+  if (isQueryMethod(method)) {
+    return params.some(([key]) => ARRAY_KEY.test(key));
+  }
+  return params.some(
+    ([key, raw, typed]) => key.includes("[") || isJsonField(raw, typed),
+  );
+}
+
+/**
+ * Encode parameters ourselves when a flat map would drop what the caller asked
+ * for. The wrapped CLI keys a JSON body by the literal name, so `scopes[]` and
+ * `position[base_sha]` never become an array or a nested object, and GitLab
+ * ignores them while the request still succeeds. GET/HEAD keep `key[]` in the
+ * query string. Any other method gets one JSON body. A --raw-field value is
+ * always a string; a --field value keeps type inference, and `{` / `[` is JSON
+ * for every name. Returns undefined when the plain field path is still correct.
+ * `graphql` stays on that path: the wrapped CLI nests variables, and a body
+ * built here would put them at the top level.
+ */
+export function encodeArrayParams(
+  method: string,
+  path: string,
+  fields: string[],
+  rawFields: string[],
+): { path: string; json?: string } | undefined {
+  const params = [
+    ...fields.map((f) => [...splitParam("--field", f), true] as const),
+    ...rawFields.map((f) => [...splitParam("--raw-field", f), false] as const),
+  ];
+  if (path === "graphql" || !needsStructuredEncode(method, params)) {
+    return undefined;
+  }
+
+  if (isQueryMethod(method)) {
+    const query = new URLSearchParams(
+      params.map(([key, value]): [string, string] => [key, value]),
+    ).toString();
+    return { path: `${path}${path.includes("?") ? "&" : "?"}${query}` };
+  }
+
+  const body: Record<string, unknown> = Object.create(null);
+  for (const [key, raw, typed] of params) {
+    assignParam(body, key, paramValue(raw, typed));
+  }
+  return { path, json: JSON.stringify(body) };
 }
 
 // ---------------------------------------------------------------------------
@@ -270,6 +521,119 @@ function parseMethodAndPath(
   return { method: positionalMethod ?? methodFlag ?? "GET", path: rest[0] };
 }
 
+const INPUT_HINT = [
+  "Pass --input <file>, or --input - to read the JSON body from stdin",
+];
+
+/** One --input source, or undefined when the flag is absent. */
+function inputSource(values: string[]): string | undefined {
+  if (values.length === 0) return undefined;
+  if (values.length > 1) {
+    throw new AxiError(
+      "--input was given more than once",
+      "VALIDATION_ERROR",
+      INPUT_HINT,
+    );
+  }
+  return values[0];
+}
+
+function readInputFile(path: string): string {
+  let raw: Buffer;
+  try {
+    raw = readFileSync(path);
+  } catch (err) {
+    const code =
+      err && typeof err === "object" && "code" in err
+        ? String((err as { code: unknown }).code)
+        : "UNKNOWN";
+    if (code === "ENOENT") {
+      throw new AxiError(
+        `JSON body file not found: ${path}`,
+        "VALIDATION_ERROR",
+        INPUT_HINT,
+      );
+    }
+    throw new AxiError(
+      `Could not read JSON body file: ${path} (${code})`,
+      "VALIDATION_ERROR",
+    );
+  }
+  // TextDecoder strips a leading BOM, so a file and stdin behave the same.
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(raw);
+  } catch {
+    throw new AxiError(
+      `JSON body file is not valid UTF-8: ${path}`,
+      "VALIDATION_ERROR",
+      ["Re-encode the file as UTF-8, then retry", ...INPUT_HINT],
+    );
+  }
+}
+
+/**
+ * Read the --input body in this process, then hand the bytes to the child on
+ * stdin. Validating here keeps a bad body off the wire, and keeps the JSON
+ * off the child's argv.
+ */
+function readJsonInput(source: string): string {
+  const text =
+    source === "-"
+      ? readStdin({
+          rejectBinaryMessage: "JSON body on stdin is not valid UTF-8",
+          suggestions: INPUT_HINT,
+        })
+      : readInputFile(source);
+  if (text.trim() === "") {
+    throw new AxiError(
+      source === "-"
+        ? "No JSON body was piped on stdin"
+        : `JSON body file is empty: ${source}`,
+      "VALIDATION_ERROR",
+      INPUT_HINT,
+    );
+  }
+  try {
+    JSON.parse(text);
+  } catch (err) {
+    throw new AxiError(
+      `JSON body is not valid JSON: ${jsonErrorMessage(err)}`,
+      "VALIDATION_ERROR",
+      INPUT_HINT,
+    );
+  }
+  return text;
+}
+
+/**
+ * buildApiArgs always adds the body Content-Type. A caller header must replace
+ * that default, not ride along, or the request sends two.
+ */
+function requestBody(
+  content: string,
+  headers: string[],
+): {
+  headers: string[];
+  body: { content: string; contentType: string };
+} {
+  const kept: string[] = [];
+  let contentType: string | undefined;
+  for (const header of headers) {
+    const sep = header.indexOf(":");
+    const name = sep === -1 ? "" : header.slice(0, sep).trim().toLowerCase();
+    if (name === "content-type") {
+      const value = header.slice(sep + 1).trim();
+      if (value) contentType = value;
+      continue;
+    }
+    kept.push(header);
+  }
+  return {
+    headers: kept,
+    body: { content, contentType: contentType ?? "application/json" },
+  };
+}
+
 export async function apiCommand(
   args: string[],
   ctx?: RepoContext,
@@ -292,27 +656,47 @@ export async function apiCommand(
     ? rawPath.replace(/\{project\}|(?<=^|\/):id(?=\/|\?|$)/g, projectId(ctx))
     : rawPath;
 
-  const result = await glApiResult(path, {
-    method,
-    fields,
-    rawFields,
-    headers,
-    paginate,
-    ctx,
-  });
+  const input = inputSource(flags.inputs);
+  if (input !== undefined && (fields.length > 0 || rawFields.length > 0)) {
+    throw new AxiError(
+      "--input cannot be combined with --field or --raw-field",
+      "VALIDATION_ERROR",
+      ["Put every parameter in the JSON body, or omit --input and pass fields"],
+    );
+  }
+
+  const arrays =
+    input === undefined
+      ? encodeArrayParams(method, path, fields, rawFields)
+      : undefined;
+  const json = input !== undefined ? readJsonInput(input) : arrays?.json;
+  const binary = raw && jqExpr === undefined;
+  const result = await glApiResult(
+    arrays?.path ?? path,
+    json !== undefined
+      ? { method, paginate, ctx, binary, ...requestBody(json, headers) }
+      : arrays
+        ? { method, headers, paginate, ctx, binary }
+        : { method, fields, rawFields, headers, paginate, ctx, binary },
+  );
 
   if (result.exitCode !== 0) {
     throw mapGlError(errorBody(result), result.exitCode);
   }
 
-  // Escape hatches for callers that need to parse the response themselves,
-  // mirroring `gh api --jq` / raw JSON. Both operate on the raw, unmodified
-  // response, not the noise-stripped TOON view the default path renders.
+  // `--raw` writes the undecoded bytes: decoding as text replaces every
+  // non-UTF-8 byte, which is what corrupted binary downloads such as CI job
+  // artifacts.
+  if (binary) {
+    setRawOutput(result.bytes ?? Buffer.from(result.stdout));
+    return "";
+  }
+
+  // Escape hatch for callers that need to parse the response themselves,
+  // mirroring `gh api --jq`. It operates on the raw, unmodified response, not
+  // the noise-stripped TOON view the default path renders.
   if (jqExpr !== undefined) {
     return applyJq(result.stdout, jqExpr);
-  }
-  if (raw) {
-    return result.stdout.trim();
   }
 
   const stdout = result.stdout;
